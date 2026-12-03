@@ -1,0 +1,51 @@
+const assert=require('node:assert/strict'),{createHash}=require('node:crypto');
+module.exports=async function foundationBackupContract(source,target){
+ const {exportSystemFoundationBackup,restoreSystemFoundationBackup}=require('../.test-build/system-foundation-backup.js');
+ const {encryptPostgresSecret,decryptPostgresSecret}=require('../.test-build/postgres-secrets.js');
+ const {SystemSessionRepository}=require('../.test-build/system-session-repository.js');
+ const {SystemUsageRepository}=require('../.test-build/system-usage-repository.js');
+ const {SYSTEM_FOUNDATION_ARCHIVE_MIGRATIONS,SYSTEM_FOUNDATION_BASE_MIGRATIONS}=require('../.test-build/system-metadata-schema.js');
+ const key='bc'.repeat(32),hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+ const decrypt=envelope=>JSON.parse(decryptPostgresSecret(envelope,key,'system-foundation-backup','v1'));
+ const encrypt=value=>encryptPostgresSecret(JSON.stringify(value),key,'system-foundation-backup','v1');
+ await source.execute({kind:'insert',table:'_columns',values:{table_name:'hook_data',name:'backup_value',label:'Backup value',type:'text'}});
+ await source.transaction(session=>session.execute({kind:'setIdentityFloor',table:'_columns',column:'id',floor:'20000'}));
+ await new SystemSessionRepository(source).create(1);
+ await new SystemUsageRepository(source).recordLogin({id:1,name:'Backup fixture'},'login');
+ await source.execute({kind:'insert',table:'_table_shares',values:{table_name:'hook_data',target_app_id:'default',can_read:1}});
+ const backup=await exportSystemFoundationBackup(source,key);
+ assert.equal(backup.scope,'system-foundation-only');assert.ok(!backup.envelope.includes('must-not-appear-in-audit'));
+ const archive=decrypt(backup.envelope);
+ assert.equal(archive.schemaDigest,hash(SYSTEM_FOUNDATION_ARCHIVE_MIGRATIONS));
+ assert.equal(archive.tables.some(table=>table.name==='_sessions'),false);
+ assert.equal(archive.tables.some(table=>table.name==='_app_usage'),false);
+ const legacy={...archive,schemaDigest:hash(SYSTEM_FOUNDATION_BASE_MIGRATIONS),tables:archive.tables.filter(table=>table.name!=='_table_shares')};
+ const {openSqliteDatabaseAdapter}=require('../.test-build/database-sqlite.js');
+ const legacyTarget=openSqliteDatabaseAdapter(':memory:');
+ try{
+  assert.equal((await restoreSystemFoundationBackup(legacyTarget,encrypt(legacy),key)).verified,true);
+  assert.equal(Number((await legacyTarget.execute({kind:'countRows',table:'_table_shares'})).rows[0].count),0);
+ }finally{await legacyTarget.close();}
+ assert.equal(archive.tables.some(table=>table.name==='t_hook_data'),false);
+ await assert.rejects(restoreSystemFoundationBackup(target,backup.envelope,'cd'.repeat(32)),/authenticated/);
+ await target.execute({kind:'assertEmptySchema'});
+ const corrupted=structuredClone(archive),users=corrupted.tables.find(table=>table.name==='_users');users.rows[0][1]='Corrupted';
+ await assert.rejects(restoreSystemFoundationBackup(target,encrypt(corrupted),key),/checksum/);await target.execute({kind:'assertEmptySchema'});
+ const invalid=structuredClone(archive),columns=invalid.tables.find(table=>table.name==='_columns');columns.rows[0][1]='missing_table';columns.digest=hash(columns.rows);
+ await assert.rejects(restoreSystemFoundationBackup(target,encrypt(invalid),key));await target.execute({kind:'assertEmptySchema'});
+ const failingTarget={...target,transaction:operation=>target.transaction(session=>operation({execute:async query=>{
+  const result=await session.execute(query);if(query.kind==='setIdentityFloor')throw new Error('injected sequence restore failure');return result;
+ }}))};
+ await assert.rejects(restoreSystemFoundationBackup(failingTarget,backup.envelope,key),/injected sequence restore failure/);await target.execute({kind:'assertEmptySchema'});
+ const restored=await restoreSystemFoundationBackup(target,backup.envelope,key);
+ assert.equal(restored.verified,true);assert.equal(restored.rows,backup.rows);assert.equal(restored.tables,backup.tables);
+ assert.equal((await target.execute({kind:'select',table:'_sessions',columns:['token_hash'],limit:10})).rows.length,0);
+ assert.equal((await target.execute({kind:'countRows',table:'_app_usage'})).rows[0].count.toString(),'0');
+ assert.equal((await target.execute({kind:'select',table:'_table_shares',columns:['table_name'],limit:1})).rows[0].table_name,'hook_data');
+ const again=decrypt((await exportSystemFoundationBackup(target,key)).envelope);
+ assert.deepEqual(again.tables.map(table=>[table.name,table.digest,table.identityFloor]),archive.tables.map(table=>[table.name,table.digest,table.identityFloor]));
+ await assert.rejects(restoreSystemFoundationBackup(target,backup.envelope,key),/empty schema/);
+ await target.execute({kind:'insert',table:'_columns',values:{table_name:'hook_data',name:'after_restore',label:'After restore',type:'text'}});
+ const row=(await target.execute({kind:'select',table:'_columns',columns:['id'],textColumns:['id'],filters:[{column:'name',operator:'eq',value:'after_restore'}],limit:1})).rows[0];
+ assert.equal(row.id,'20001');
+};

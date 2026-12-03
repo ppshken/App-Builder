@@ -11,6 +11,21 @@ test('shared import keeps physical data, excludes upstream virtuals, isolates la
  run('default',()=>{assert.equal(columnsOf('shared_people')[0].label,'Title');assert.ok(columnsOf('shared_people').some(c=>c.name==='upstream_calc'));assert.ok(!columnsOf('shared_people').some(c=>c.name==='local_calc'));});
  assert.deepEqual(d.pragma('table_info(t_shared_people)').map(c=>c.name),['id','title']);assert.equal(d.prepare('SELECT title FROM t_shared_people').get().title,'Alice');assert.deepEqual(d.pragma('foreign_key_check'),[]);
 }));
+test('editing a shared virtual can repair one formula despite an unrelated existing broken formula',()=>fixture((d,id,run)=>{
+ run(id,()=>importSharedTable('shared_people'));
+ for(const name of ['local_one','local_two'])run(id,()=>saveSharedSettings('shared_people',{op:'virtual',column:{name,label:name,type:'text',virtual_expr:'[title]'}}));
+ run(id,()=>{
+  const {applicationTable}=require('../.test-build/application-context');
+  const store=applicationTable(id,'_table_overlays');
+  const overlay=JSON.parse(d.prepare('SELECT config_json FROM "'+store+'" WHERE table_name=?').get('shared_people').config_json);
+  overlay.virtuals.find(column=>column.name==='local_two').virtual_expr='[missing_score]';
+  d.prepare('UPDATE "'+store+'" SET config_json=? WHERE table_name=?').run(JSON.stringify(overlay),'shared_people');
+  saveSharedSettings('shared_people',{op:'virtual',original:'local_one',column:{name:'local_one',label:'Repaired',type:'text',virtual_expr:'UPPER([title])'}});
+  assert.equal(columnsOf('shared_people').find(column=>column.name==='local_one').virtual_expr,'UPPER([title])');
+  assert.throws(()=>saveSharedSettings('shared_people',{op:'virtual',original:'local_one',column:{name:'local_one',label:'Invalid',type:'text',virtual_expr:'[another_missing]'}}));
+  assert.equal(columnsOf('shared_people').find(column=>column.name==='local_one').virtual_expr,'UPPER([title])');
+ });
+}));
 test('regen previews additions, protects local settings and rejects a stale token',()=>fixture((d,id,run)=>{
  run(id,()=>importSharedTable('shared_people'));
  run(id,()=>saveSharedSettings('shared_people',{op:'column',name:'title',label:'Local',is_label:true}));

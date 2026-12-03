@@ -1,3 +1,4 @@
+export {DRAFT_COOKIE,draftCookie} from './draft-cookie';
 import {readDraftRefConversions} from './column-conversion';
 import {releaseColumnRename,releaseColumnRemoval,releaseValueRewrite} from './release-column-types';
 import {releaseSeedData,type ReleaseSeedData} from './release-seed-data';
@@ -29,7 +30,6 @@ import {AuthError} from './auth';
 const META=['_table_overlays','_tables','_columns','_slices','_views','_actions','_app_settings','_pdf_templates','_automations'] as const;
 type Catalog=Record<string,Record<string,any>[]>;
 type Manifest={id:string;label:string;owner:number;created_at:number;base_hash:string;status:'draft'|'published'|'archived';published_at?:number;workspace_mode?:'development';format_version?:2;source_app_id?:string;expires_at?:number;schema_release?:number};
-export const DRAFT_COOKIE='nocode_draft';
 function versions(){db.exec("CREATE TABLE IF NOT EXISTS _app_versions(id TEXT PRIMARY KEY,owner INTEGER NOT NULL,label TEXT NOT NULL,created_at INTEGER NOT NULL,config_json TEXT NOT NULL,before_json TEXT NOT NULL)");}
 const folder=()=>{const root=join(dirname(databasePath),'.app-releases',currentApplication()?.id&&currentApplication()?.id!=='default'?currentApplication()!.id:'');mkdirSync(root,{recursive:true});return root;};
 function valid(id:string){if(!/^[a-f0-9-]{36}$/.test(id))throw Error('รหัสฉบับร่างไม่ถูกต้อง');return id;}
@@ -222,7 +222,6 @@ export async function rehearseDraft(id:string,owner:number,expectedHash:string,c
 }
 export function latestRehearsal(id:string,owner:number,review:ReturnType<typeof draftDiff>){draftManifest(id,owner);if(!existsSync(file(id,'.rehearsal.json')))return null;const result=json(file(id,'.rehearsal.json')) as RehearsalResult;let stale=result.expiresAt<Date.now()||result.planHash!==rehearsalPlanHash(review);if(!stale&&result.dataHash)try{const names=catalog()._tables.filter(t=>currentApplication()?.datasets?.[String(t.name)]?.read&&t.source_kind==='INTERNAL_DATABASE').map(t=>String(t.name));stale=db.transaction(()=>dataFingerprint(db,names,result.coverage?.mode==="sample"?REHEARSAL_SAMPLE_LIMIT:2000,Date.now()+15000,undefined,undefined,result.coverage?.mode==="sample"?REHEARSAL_SAMPLE_ROWS:undefined).hash!==result.dataHash)();}catch{stale=true;}return {...result,stale};}
 
-export function draftCookie(req:Request){return req.headers.get('cookie')?.split(';').map(x=>x.trim()).find(x=>x.startsWith(DRAFT_COOKIE+'='))?.slice(DRAFT_COOKIE.length+1)||'';}
 
 export function archiveDraft(id:string,owner:number){return withPublicationArchiveGuard(databasePath,currentApplication()?.id||'default',id,()=>{const m=draftManifest(id,owner);if(m.status!=='draft')throw Error('เก็บได้เฉพาะฉบับร่างที่ยังไม่เผยแพร่');m.status='archived';save(file(id,'.json'),m);return m;});}
 

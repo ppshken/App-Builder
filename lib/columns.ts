@@ -332,7 +332,7 @@ export function applyEditResets(cols:Column[],before:Record<string,unknown>,afte
 }
 
 // Form transitions must also detect B -> A when A equals the opening snapshot.
-// Retain the snapshot pass so preview still follows the existing save-time rules.
+// Retain the snapshot pass so the preview follows the existing save-time rules.
 export function applyFormEditResets(cols:Column[],original:Record<string,unknown>,before:Record<string,unknown>,after:Record<string,unknown>,now=new Date(),email='',context:ExpressionContext={}){
   const transition=applyEditResets(cols,before,after,now,email,context);
   const snapshot=applyEditResets(cols,original,transition.row,now,email,context);

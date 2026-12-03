@@ -14,3 +14,5 @@ export function remapApplicationConfig(value:any,mapping:Record<string,string>,k
  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([name,v])=>[reference(name),remapApplicationConfig(v,mapping,name,formulaMaps.has(key))]));
  return value;
 }
+
+export function transformApplicationRow(row:Record<string,unknown>,mapping:Record<string,string>,_logical:string){return Object.fromEntries(Object.entries(row).map(([key,value])=>{if(typeof value!=='string')return [key,value];if((key.endsWith('_json')||key==='options')&&value.trim()&&/^[\[{]/.test(value.trim())){let json;try{json=JSON.parse(value);}catch(e){if(key==='options')return [key,value];throw e;}return [key,JSON.stringify(remapApplicationConfig(json,mapping,key==='values_json'?'values':key))];}return [key,remapApplicationConfig(value,mapping,key)];}));}

@@ -1,18 +1,15 @@
 import {sourceApplicationLabel,tableOverlay,physicalColumns,physicalHash} from '@/lib/shared-table-columns';
 import {createBuilderTable} from '@/lib/table-builder';
 import {currentApplication} from '@/lib/application-context';
-import {errorStatus} from "@/lib/api";
-import {canRead} from "@/lib/permissions";
-import {withAuth} from "@/lib/auth-api";
-import {backupBeforeSchema} from "@/lib/database-backup";
-﻿import { NextResponse } from "next/server";
-import { db, platformDatabase, columnsOf, tableExists } from "@/lib/db";
-import { assertIdentifier } from "@/lib/columns";
-import { insertColumn, normalizeColumns } from "@/lib/metadata";
-import { columnDefinition, createDefaultViews, syncKeyIndex } from "@/lib/schema";
-import { bad, errorMessage, readBody } from "@/lib/api";
-import { relatedLists } from "@/lib/lists";
-export const dynamic = "force-dynamic";
+import {errorStatus,bad,errorMessage,readBody} from '@/lib/api';
+import {canRead} from '@/lib/permissions';
+import {withAuth} from '@/lib/auth-api';
+import {NextResponse} from 'next/server';
+import {db,platformDatabase,columnsOf,tableExists} from '@/lib/db';
+import {assertIdentifier} from '@/lib/columns';
+import {relatedLists} from '@/lib/lists';
+import {getSystemRuntime,isUniversalPostgresRuntime} from '@/lib/system-runtime';
+export const dynamic='force-dynamic';
 
 async function handleGET() {
   try {
@@ -27,9 +24,16 @@ async function handlePOST(req: Request) {
     if (tableExists(name)) return bad("มีตารางชื่อนี้แล้ว กรุณาใช้ชื่อในระบบอื่น");
     createBuilderTable({name,label,columns});
     return NextResponse.json({ok:true});
-
   } catch (e) { return bad(errorMessage(e),errorStatus(e)); }
 }
 
-export const GET = withAuth(handleGET);
-export const POST = withAuth(handlePOST);
+const legacyGET = withAuth(handleGET);
+const legacyPOST = withAuth(handlePOST);
+export async function GET(req: Request, ctx: unknown) {
+  if (isUniversalPostgresRuntime()) return (await getSystemRuntime()).builder.listTables(req);
+  return legacyGET(req, ctx);
+}
+export async function POST(req: Request, ctx: unknown) {
+  if (isUniversalPostgresRuntime()) return (await getSystemRuntime()).builder.createTable(req);
+  return legacyPOST(req, ctx);
+}

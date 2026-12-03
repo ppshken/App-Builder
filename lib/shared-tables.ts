@@ -5,7 +5,7 @@ import {currentApplication,applicationTable} from './application-context';
 import {applications,assertManageApplication} from './applications';
 import {currentUser} from './permissions';
 import {AuthError} from './auth';
-import {assertIdentifier,assertFormulas,assertLabels,type Column} from './columns';
+import {assertIdentifier,assertFormulas,assertLabels,formulaErrors,type Column} from './columns';
 import {normalizeColumns} from './metadata';
 import {createDefaultViews} from './schema';
 import {readColumns} from './schema';
@@ -58,6 +58,7 @@ export function importSharedTables(input:unknown){const tables=sharedTableSelect
 }
 export function importSharedTable(table:string){return {...importSharedTables([table]),table};}
 export function saveSharedSettings(table:string,body:Record<string,any>){const value=overlay(table),{database,app}=context();
+ const beforeCatalog=body.op==='virtual'?schemas(table,effectiveColumns(database,table,app.id)):undefined;
  if(body.op==='label'){if(typeof body.label!=='string'||!body.label.trim()||body.label.length>100)throw Error('กรอกชื่อตาราง 1–100 ตัวอักษร');value.label=body.label.trim();}
  else if(body.op==='column'){const actual=physicalColumns(database,table).find(c=>c.name===body.name);if(!actual||!value.snapshot.some(c=>c.id===actual.id))throw Error('ไม่พบคอลัมน์จริง กรุณารีเจน');if(typeof body.label!=='string'||!body.label.trim()||body.label.length>100||typeof body.is_label!=='boolean')throw Error('การตั้งค่าคอลัมน์ไม่ถูกต้อง');
   if(body.is_label){for(const c of value.snapshot.filter(c=>(c.type==='image')===(actual.type==='image')))value.overrides[String(c.id)]={...value.overrides[String(c.id)],is_label:false};for(const c of value.virtuals.filter(c=>(c.type==='image')===(actual.type==='image')))c.is_label=false;}
@@ -67,11 +68,21 @@ export function saveSharedSettings(table:string,body:Record<string,any>){const v
   if(body.original&&body.original!==c.name)throw Error('เปลี่ยนชื่อช่องคำนวณโดยสร้างช่องใหม่และแก้สูตรที่เกี่ยวข้องก่อน');
   if(!body.original&&value.virtuals.some(v=>v.name===c.name))throw Error('ชื่อคอลัมน์คำนวณซ้ำ');if(body.original&&!value.virtuals.some(v=>v.name===body.original))throw Error('ไม่พบคอลัมน์คำนวณ');
   const physical=effectiveColumns(database,table,app.id).filter(v=>!v.is_virtual),all=[...physical,...value.virtuals.filter(v=>v.name!==body.original),{...c,is_virtual:1,is_key:0,is_unique:0,auto_number:null,default_expr:null}];
-  const normalized=normalizeColumns(all,{[table]:all});assertFormulas(normalized,schemas(table,normalized));value.virtuals=normalized.filter(v=>v.is_virtual);
+  const normalized=normalizeColumns(all,{[table]:all},true);
+  value.virtuals=normalized.filter(v=>v.is_virtual);
  }else if(body.op==='drop_virtual'){if(!value.virtuals.some(c=>c.name===body.name))throw Error('ไม่พบคอลัมน์คำนวณ');dependencies(table,body.name);value.virtuals=value.virtuals.filter(c=>c.name!==body.name);assertFormulas([...value.snapshot.map(importedColumn),...value.virtuals],schemas(table,[...value.snapshot.map(importedColumn),...value.virtuals]));}
  else throw Error('การตั้งค่าไม่ถูกต้อง');
- const candidate=[...value.snapshot.map(c=>({...importedColumn(c),...value.overrides[String(c.id)]})),...value.virtuals];assertLabels(candidate);const catalog=schemas(table,candidate);assertFormulas(candidate,catalog);
- if(['virtual','drop_virtual'].includes(body.op))for(const columns of Object.values(catalog))assertFormulas(columns,catalog);
+ const candidate=[...value.snapshot.map(c=>({...importedColumn(c),...value.overrides[String(c.id)]})),...value.virtuals];assertLabels(candidate);const catalog=schemas(table,candidate);
+ if(body.op==='virtual'&&beforeCatalog){
+  for(const [name,columns]of Object.entries(catalog)){
+   const before=formulaErrors(beforeCatalog[name]||[],beforeCatalog,name),after=formulaErrors(columns,catalog,name);
+   for(const [key,message]of Object.entries(after))if(before[key]!==message||(name===table&&key.startsWith(body.column.name+'.')))
+    throw Error('ตาราง '+name+' · '+key+': '+message);
+  }
+ }else{
+  assertFormulas(candidate,catalog);
+  if(body.op==='drop_virtual')for(const columns of Object.values(catalog))assertFormulas(columns,catalog);
+ }
  store(table,value);return {ok:true};
 }
 export function regenerateShared(table:string,token?:string){const value=overlay(table),{database}=context(),latest=physicalColumns(database,table);

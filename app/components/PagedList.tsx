@@ -16,6 +16,7 @@ export default function PagedList({title,table,query="",limit:initialLimit=5,val
 }) {
   const [limit,setLimit]=useState(initialLimit),[page,setPage]=useState(1),[result,setResult]=useState<Page|null>(null),[loading,setLoading]=useState(true),[error,setError]=useState(""),[retry,setRetry]=useState(0);
   const keys = values === undefined ? "" : JSON.stringify(values);
+  useEffect(()=>{setLimit(initialLimit);setPage(1);},[initialLimit]);
   useEffect(()=>{setPage(1);},[table,query,keys]);
   useEffect(()=>{
     const abort=new AbortController();setLoading(true);setError("");

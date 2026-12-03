@@ -1,3 +1,4 @@
+import {getSystemRuntime,isUniversalPostgresRuntime} from '@/lib/system-runtime';
 import {formSubmissionContext} from '@/lib/form-submission';
 import {FORM_SUBMISSION_HEADER} from '@/lib/form-submission-client';
 import {tableCreateEligibility,assertTableCreateAllowed} from '@/lib/table-create-guard';
@@ -134,7 +135,23 @@ async function handleDELETE(req: Request, { params }: { params: { table: string 
 
 function previewEmail(req: Request) { const email = req.headers.get("x-nocode-preview-email") || ""; if (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) throw new Error("อีเมลสำหรับ Preview ไม่ถูกต้อง"); return email.toLowerCase(); }
 
-export const GET = withAuth(handleGET);
-export const POST = withAuth(handlePOST);
-export const PUT = withAuth(handlePUT);
-export const DELETE = withAuth(handleDELETE);
+const legacyGET = withAuth(handleGET);
+const legacyPOST = withAuth(handlePOST);
+const legacyPUT = withAuth(handlePUT);
+const legacyDELETE = withAuth(handleDELETE);
+export async function GET(req: Request, ctx: { params: Promise<{ table: string }> }) {
+  if (isUniversalPostgresRuntime()) { const { table } = await ctx.params; return (await getSystemRuntime()).legacyData.getData(req, table); }
+  return legacyGET(req, ctx as never);
+}
+export async function POST(req: Request, ctx: { params: Promise<{ table: string }> }) {
+  if (isUniversalPostgresRuntime()) { const { table } = await ctx.params; return (await getSystemRuntime()).legacyData.postData(req, table); }
+  return legacyPOST(req, ctx as never);
+}
+export async function PUT(req: Request, ctx: { params: Promise<{ table: string }> }) {
+  if (isUniversalPostgresRuntime()) { const { table } = await ctx.params; return (await getSystemRuntime()).legacyData.putData(req, table); }
+  return legacyPUT(req, ctx as never);
+}
+export async function DELETE(req: Request, ctx: { params: Promise<{ table: string }> }) {
+  if (isUniversalPostgresRuntime()) { const { table } = await ctx.params; return (await getSystemRuntime()).legacyData.deleteData(req, table); }
+  return legacyDELETE(req, ctx as never);
+}

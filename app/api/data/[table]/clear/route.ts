@@ -1,3 +1,4 @@
+import {getSystemRuntime,isUniversalPostgresRuntime} from '@/lib/system-runtime';
 import {AuthError} from "@/lib/auth";
 import {deleteRecord} from "@/lib/delete-record";
 import {NextResponse} from "next/server";
@@ -6,7 +7,7 @@ import {currentAccess,assertTablePermission} from "@/lib/permissions";
 import {db,columnsOf,tableExists} from "@/lib/db";
 import {bad,readBody,errorMessage} from "@/lib/api";
 export const dynamic="force-dynamic";
-export const POST=withAuth(async(req:Request,{params}:{params:{table:string}})=>{
+const legacyPOST=withAuth(async(req:Request,{params}:{params:{table:string}})=>{
  try{
   const access=currentAccess();if(!access.builder&&!access.owner)return bad("เฉพาะผู้จัดการแอปที่มีสิทธิ์ลบข้อมูลเท่านั้นที่เคลียร์ทั้งตารางได้",403);
   const table=params.table;assertTablePermission(table,"delete");assertTablePermission(table,"read");
@@ -33,3 +34,5 @@ export const POST=withAuth(async(req:Request,{params}:{params:{table:string}})=>
   return NextResponse.json({ok:true,deleted});
  }catch(e){return bad(errorMessage(e),e instanceof AuthError?e.status:400);}
 });
+
+export async function POST(req: Request, ctx: { params: Promise<{ table: string }> }) { if (isUniversalPostgresRuntime()) { const { table } = await ctx.params; return (await getSystemRuntime()).tools.dataClear(req, table); } return legacyPOST(req, ctx as never); }

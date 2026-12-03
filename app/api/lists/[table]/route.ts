@@ -1,3 +1,4 @@
+import {getSystemRuntime,isUniversalPostgresRuntime} from "@/lib/system-runtime";
 import {errorStatus} from "@/lib/api";
 import {withAuth} from "@/lib/auth-api";
 import { NextResponse } from "next/server";
@@ -20,5 +21,18 @@ async function handlePOST(req: Request, {params}: {params:{table:string}}) {
   } catch(e) { return bad(errorMessage(e),errorStatus(e)); }
 }
 
-export const GET = withAuth(handleGET);
-export const POST = withAuth(handlePOST);
+const legacyGET = withAuth(handleGET);
+const legacyPOST = withAuth(handlePOST);
+export async function GET(req: Request, ctx: { params: Promise<{ table: string }> }) {
+  if (isUniversalPostgresRuntime()) { const { table } = await ctx.params; return (await getSystemRuntime()).legacyData.listOptions(req, table); }
+  return legacyGET(req, ctx as never);
+}
+export async function POST(req: Request, ctx: { params: Promise<{ table: string }> }) {
+  if (isUniversalPostgresRuntime()) {
+    const { table } = await ctx.params;
+    let keys: unknown;
+    try { keys = (await req.json())?.keys; } catch { keys = undefined; }
+    return (await getSystemRuntime()).legacyData.listOptions(req, table, keys);
+  }
+  return legacyPOST(req, ctx as never);
+}

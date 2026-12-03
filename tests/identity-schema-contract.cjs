@@ -1,0 +1,24 @@
+const assert=require('node:assert/strict');
+module.exports=async function identitySchemaContract(database){
+ const {initializeSystemIdentity}=require('../.test-build/system-identity-startup.js');
+ const {SystemSessionRepository}=require('../.test-build/system-session-repository.js');
+ const starts=await Promise.all([initializeSystemIdentity(database),initializeSystemIdentity(database)]);
+ assert.equal(starts.reduce((count,start)=>count+start.applied.length,0),1);
+ assert.deepEqual((await initializeSystemIdentity(database)).applied,[]);
+ const insert=(values)=>database.execute({kind:'insert',table:'_users',values});
+ await insert({name:'Contract',email:null,password_hash:'test-only',created_at:0,username:'Account'});
+ const account=(await database.execute({kind:'select',table:'_users',columns:['id','role','active'],limit:1})).rows[0];
+ assert.equal(account.role,'owner');assert.equal(Number(account.active),1);
+ assert.ok(Number(account.id)>0);
+ await assert.rejects(insert({name:'Duplicate',email:null,password_hash:'test-only',created_at:0,username:'account'}));
+ await assert.rejects(insert({name:'Invalid role',email:null,password_hash:'test-only',created_at:0,username:'invalid',role:'missing'}));
+ await assert.rejects(insert({name:'Invalid flag',email:null,password_hash:'test-only',created_at:0,username:'invalid',active:2}));
+ await insert({name:'Email',email:'ACCOUNT@example.test',password_hash:'test-only',created_at:0,username:'email-user'});
+ await assert.rejects(insert({name:'Duplicate email',email:'account@example.test',password_hash:'test-only',created_at:0,username:'different-user'}));
+ const sessions=new SystemSessionRepository(database),now=2000000000000;
+ const session=await sessions.create(Number(account.id),now);
+ assert.equal((await sessions.user(session.token,now)).name,'Contract');
+ await database.execute({kind:'insert',table:'_user_profiles',values:{user_id:Number(account.id),avatar:'test.png'}});
+ await database.execute({kind:'delete',table:'_users',filters:[{column:'id',operator:'eq',value:Number(account.id)}]});
+ for(const table of ['_sessions','_user_profiles'])assert.equal((await database.execute({kind:'select',table,columns:[table==='_sessions'?'token_hash':'user_id'],limit:10})).rows.length,0);
+};

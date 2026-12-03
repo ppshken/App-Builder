@@ -1,3 +1,4 @@
+import {getSystemRuntime,isUniversalPostgresRuntime} from '@/lib/system-runtime';
 import { NextResponse } from "next/server";
 import { withAuth } from "@/lib/auth-api";
 import { bad, errorMessage, readBody } from "@/lib/api";
@@ -26,7 +27,7 @@ function currentPlanScope() {
     ? {appId:application.id,workspaceId:development.id,actorId:actor.id} : undefined;
 }
 
-export const GET = withAuth(async (request:Request) => {
+const legacyGET = withAuth(async (request:Request) => {
   const scope = currentPlanScope();
   if (!scope) return bad("เปิดพื้นที่พัฒนาโครงสร้างก่อนดูประวัติแผน",409);
   const planId = new URL(request.url).searchParams.get("planId");
@@ -54,7 +55,7 @@ function addDesignColumn(table: string, column: DesignColumn, visible: ReadonlyS
   return addBuilderColumn(table, candidate);
 }
 
-export const POST = withAuth(async (request: Request) => {
+const legacyPOST = withAuth(async (request: Request) => {
   const development = currentDevelopment();
   const application = currentApplication();
   const scope = currentPlanScope();
@@ -259,3 +260,6 @@ export const POST = withAuth(async (request: Request) => {
     return bad(errorMessage(error));
   }
 });
+
+export async function GET(req: Request, ctx: unknown) { if (isUniversalPostgresRuntime()) return (await getSystemRuntime()).tools.aiHandler(req); return legacyGET(req, ctx as never); }
+export async function POST(req: Request, ctx: unknown) { if (isUniversalPostgresRuntime()) return (await getSystemRuntime()).tools.aiHandler(req); return legacyPOST(req, ctx as never); }

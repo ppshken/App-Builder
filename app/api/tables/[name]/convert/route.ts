@@ -1,3 +1,4 @@
+import {getSystemRuntime,isUniversalPostgresRuntime} from '@/lib/system-runtime';
 import {currentDevelopment} from '@/lib/development-context';
 import {currentApplication} from '@/lib/application-context';
 import {canRead,currentUser} from '@/lib/permissions';
@@ -45,6 +46,10 @@ async function handlePUT(req:Request,{params}:{params:{name:string}}){try{
  }catch(e){return bad(errorMessage(e),errorStatus(e));}}
 async function handleDELETE(req:Request,{params}:{params:{name:string}}){try{sameOrigin(req);const body=await readBody(req),item=pending.get(body.token);if(item?.table===params.name&&item.path===conversionScope())pending.delete(body.token);return NextResponse.json({ok:true});}catch(e){return bad(errorMessage(e),errorStatus(e));}}
 
-export const POST = withAuth(handlePOST);
-export const PUT = withAuth(handlePUT);
-export const DELETE = withAuth(handleDELETE);
+const legacyPOST = withAuth(handlePOST);
+const legacyPUT = withAuth(handlePUT);
+const legacyDELETE = withAuth(handleDELETE);
+
+export async function POST(req: Request, ctx: { params: Promise<{ name: string }> }) { if (isUniversalPostgresRuntime()) { const { name } = await ctx.params; return (await getSystemRuntime()).tools.tableConvert(req, name); } return legacyPOST(req, ctx as never); }
+export async function PUT(req: Request, ctx: { params: Promise<{ name: string }> }) { if (isUniversalPostgresRuntime()) { const { name } = await ctx.params; return (await getSystemRuntime()).tools.tableConvert(req, name); } return legacyPUT(req, ctx as never); }
+export async function DELETE(req: Request, ctx: { params: Promise<{ name: string }> }) { if (isUniversalPostgresRuntime()) { const { name } = await ctx.params; return (await getSystemRuntime()).tools.tableConvert(req, name); } return legacyDELETE(req, ctx as never); }

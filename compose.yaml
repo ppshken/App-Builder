@@ -1,5 +1,60 @@
 name: ${COMPOSE_PROJECT_NAME:-nocode}
 services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:17}
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Bangkok
+      POSTGRES_DB: ${POSTGRES_DB:-app_builder}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    command:
+      - bash
+      - -ec
+      - |
+        mkdir -p /tls /tmp/tls
+        if [ ! -f /tls/server.crt ] || [ ! -f /tls/server.key ]; then
+          openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout /tls/server.key -out /tls/server.crt -days 3650 \
+            -subj /CN=postgres \
+            -addext "subjectAltName=DNS:postgres,DNS:localhost,IP:127.0.0.1" >/dev/null 2>&1
+          chmod 644 /tls/server.crt
+          chmod 600 /tls/server.key
+        fi
+        cp /tls/server.crt /tls/server.key /tmp/tls/
+        chown postgres:postgres /tmp/tls/server.crt /tmp/tls/server.key
+        chmod 600 /tmp/tls/server.key
+        exec docker-entrypoint.sh postgres \
+          -c ssl=on \
+          -c ssl_cert_file=/tmp/tls/server.crt \
+          -c ssl_key_file=/tmp/tls/server.key \
+          -c shared_buffers=${POSTGRES_SHARED_BUFFERS:-512MB} \
+          -c effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-2GB} \
+          -c work_mem=${POSTGRES_WORK_MEM:-16MB} \
+          -c maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-128MB} \
+          -c random_page_cost=1.1 \
+          -c effective_io_concurrency=200 \
+          -c checkpoint_completion_target=0.9 \
+          -c wal_buffers=16MB \
+          -c max_connections=${POSTGRES_MAX_CONNECTIONS:-150} \
+          -c log_min_duration_statement=${POSTGRES_SLOW_QUERY_MS:-500}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - postgres_tls:/tls
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-app_builder}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    shm_size: 512mb
+    mem_limit: ${POSTGRES_MEMORY_LIMIT:-2g}
+    cpus: ${POSTGRES_CPUS:-2.0}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   app:
     image: ${APP_IMAGE:-nocode-builder:local}
     build:
@@ -9,10 +64,30 @@ services:
     init: true
     restart: unless-stopped
     stop_grace_period: 60s
+    depends_on:
+      postgres:
+        condition: service_healthy
     environment:
       TZ: Asia/Bangkok
       HOSTNAME: 0.0.0.0
       PORT: "3000"
+      SYSTEM_DB_PROVIDER: ${SYSTEM_DB_PROVIDER:-postgresql}
+      SYSTEM_DATABASE_URL: ${SYSTEM_DATABASE_URL:-postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-app_builder}}
+      SYSTEM_DATABASE_APPROVED_HOSTS: ${SYSTEM_DATABASE_APPROVED_HOSTS:-postgres}
+      SYSTEM_DATABASE_CA_FILE: ${SYSTEM_DATABASE_CA_FILE:-/tls/server.crt}
+      SYSTEM_BACKUP_DIR: ${SYSTEM_BACKUP_DIR:-/data/system-backups}
+      SYSTEM_BACKUP_KEY: ${SYSTEM_BACKUP_KEY:-}
+      SYSTEM_UPLOAD_DIR: ${SYSTEM_UPLOAD_DIR:-/data/system-files}
+      MEDIA_STORAGE_BACKEND: ${MEDIA_STORAGE_BACKEND:-db}
+      MEDIA_STORAGE_DIR: ${MEDIA_STORAGE_DIR:-/data/media-objects}
+      MEDIA_S3_ENDPOINT: ${MEDIA_S3_ENDPOINT:-}
+      MEDIA_S3_BUCKET: ${MEDIA_S3_BUCKET:-}
+      MEDIA_S3_REGION: ${MEDIA_S3_REGION:-auto}
+      MEDIA_S3_ACCESS_KEY_ID: ${MEDIA_S3_ACCESS_KEY_ID:-}
+      MEDIA_S3_SECRET_ACCESS_KEY: ${MEDIA_S3_SECRET_ACCESS_KEY:-}
+      MEDIA_S3_PREFIX: ${MEDIA_S3_PREFIX:-}
+      MEDIA_S3_FORCE_PATH_STYLE: ${MEDIA_S3_FORCE_PATH_STYLE:-1}
+      EXTERNAL_POSTGRES_APPROVED_HOSTS: ${EXTERNAL_POSTGRES_APPROVED_HOSTS:-postgres}
       NOCODE_DB_PATH: /data/data.db
       NODE_OPTIONS: ${APP_NODE_OPTIONS:---max-old-space-size=1024}
       NOCODE_WEBHOOK_ORIGINS: ${NOCODE_WEBHOOK_ORIGINS:-}
@@ -21,6 +96,9 @@ services:
       NOCODE_API_CREDENTIALS: ${NOCODE_API_CREDENTIALS:-}
       NOCODE_API_READ_QUERY_PATHS: ${NOCODE_API_READ_QUERY_PATHS:-}
       NOCODE_USAGE_RETENTION_DAYS: ${NOCODE_USAGE_RETENTION_DAYS:-180}
+      NOCODE_AUDIT_RETENTION_DAYS: ${NOCODE_AUDIT_RETENTION_DAYS:-365}
+      NOCODE_PDF_MAX_CONCURRENCY: ${NOCODE_PDF_MAX_CONCURRENCY:-2}
+      NOCODE_AUTOMATION_MAX_CONCURRENCY: ${NOCODE_AUTOMATION_MAX_CONCURRENCY:-4}
       NOCODE_PUSH_SUBJECT: ${NOCODE_PUSH_SUBJECT:-}
       NOCODE_PUSH_PUBLIC_KEY: ${NOCODE_PUSH_PUBLIC_KEY:-}
       NOCODE_PUSH_PRIVATE_KEY: ${NOCODE_PUSH_PRIVATE_KEY:-}
@@ -36,6 +114,7 @@ services:
       - "3000"
     volumes:
       - app_data:/data
+      - postgres_tls:/tls:ro
     read_only: true
     tmpfs:
       - /tmp:rw,nosuid,nodev,size=256m,mode=1777
@@ -53,6 +132,7 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
   proxy:
     image: ${CADDY_IMAGE:-caddy:2-alpine}
     restart: unless-stopped
@@ -70,7 +150,10 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
 volumes:
+  postgres_data:
+  postgres_tls:
   app_data:
   caddy_data:
   caddy_config:

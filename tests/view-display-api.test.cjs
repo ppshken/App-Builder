@@ -2,7 +2,9 @@ const {test}=require('node:test');const assert=require('node:assert/strict');con
 async function api(route,method='GET',body,status=200){const r=await fetch(base+route,{method,headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)}),j=await r.json();assert.equal(r.status,status,JSON.stringify(j));return j;}
 test('screen layouts persist per view, validate on API, preserve older writes and follow metadata changes',async()=>{
  await api('/api/tables','POST',{name:'layout_rows',label:'รูปแบบหน้าจอ',columns:[{name:'name',label:'ชื่อ',type:'text',required:true,is_label:true},{name:'picture',label:'ภาพ',type:'image'},{name:'note',label:'หมายเหตุ',type:'text'},{name:'amount',label:'จำนวน',type:'decimal'}]});const row=await api('/api/data/layout_rows','POST',{name:'ข้อมูลเดิม',amount:2.75});let views=(await api('/api/views')).filter(v=>v.table_name==='layout_rows');assert.equal(views.length,3);for(const v of views)assert.deepEqual(v.display,{});
- const list=views.find(v=>v.kind==='list'),form=views.find(v=>v.kind==='form'),detail=views.find(v=>v.kind==='detail');
+ const defaultView=views.find(v=>v.kind==='table'),form=views.find(v=>v.kind==='form'),detail=views.find(v=>v.kind==='detail');
+ assert.ok(defaultView,'New tables open in a Table View by default');
+ const list={...defaultView,kind:'list'};
  const display={list_style:'card',image_column:'picture',image_shape:'wide',title_column:'name',summary_columns:['note','amount'],list_buttons:'both',show_summary_labels:false};await api('/api/views','PUT',{...list,display});const {display:ignored,...older}=list;await api('/api/views','PUT',{...older,label:'ชื่อใหม่'});let saved=(await api('/api/views')).find(v=>v.name===list.name);assert.deepEqual(saved.display,display);
  await api('/api/views','PUT',{...form,columns:['name','note','amount'],display:{form_columns:2,form_labels:'left',form_fields:{note:{width:'full',multiline:true,section:'รายละเอียด',help:'กรอกหมายเหตุ',placeholder:'ตัวอย่างข้อความ'}}}});
  await api('/api/views','PUT',{...detail,display:{detail_layout:'horizontal',detail_columns:2,image_size:'large'}});

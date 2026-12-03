@@ -21,10 +21,10 @@ const arities: Record<string, [number, number]> = {
   IF: [3, 3], IFS: [2, 100], AND: [1, 100], OR: [1, 100], NOT: [1, 1],
   ISBLANK: [1, 1], ISNOTBLANK: [1, 1], CONCATENATE: [1, 100], LEN: [1, 1],
   TRIM: [1, 1], UPPER: [1, 1], LOWER: [1, 1], TODAY: [0, 0], NOW: [0, 0], DATE: [1, 1],
-  YEAR: [1, 1], MONTH: [1, 1], DAY: [1, 1], ROUND: [1, 1], ABS: [1, 1], MIN: [1, 100], MAX: [1, 100],
+  YEAR: [1, 1], MONTH: [1, 1], DAY: [1, 1], ROUND: [1, 2], ABS: [1, 1], MIN: [1, 100], MAX: [1, 100],
   LIST: [0, 100], COUNT: [1, 1], IN: [2, 2], UNIQUEID: [0, 0], USEREMAIL: [0, 0], USERID: [0,0], USERNAME: [0,0], USERROLE: [0,0], USERROLEKEY: [0,0], ISOWNER: [0,0], USERSETTINGS: [1,1],
   DISTANCE:[2,2], BAHTTEXT:[1,1], BATHTEXT:[1,1], DURATION:[1,1], TOTALHOURS:[1,1], TOTALMINUTES:[1,1], TOTALSECONDS:[1,1],
-  ORDERBY:[2,41],SELECT: [2, 3], SUM: [1, 1], RIGHT: [2, 2], TEXT: [1, 2], INDEX: [2, 2],
+  ORDERBY:[2,41],SELECT: [2, 3], SUM: [1, 1], RIGHT: [2, 2], TEXT: [1, 2], INDEX: [2, 2], ANY: [1, 1],
 };
 export const FUNCTION_NAMES = Object.keys(arities);
 function fail(message: string, at?: number): never { throw new Error(message + (at === undefined ? "" : ` (ตำแหน่ง ${at + 1})`)); }
@@ -334,7 +334,7 @@ const bangkokDateFormatter = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/
 export type ExpressionTable = { columns: string[]; key: string; rows: Record<string, Value>[]; labels: Record<string, string>; labelImages?:Record<string,string>; refs?: Record<string, string>; relatedRefs?: Record<string, string>; reference_scope?:{ownerTable:string;parentIds:number[]};related_scope?:{ownerTable:string;parentIds:number[];refColumns?:string[];blankRefColumns?:string[]} };
 export type ExpressionUser = {userId?:number;userName?:string;userRole?:string;userRoleKey?:string;userSettings?:Record<string,Value>};
 export type RelatedReadScope = {ownerTable?:string;parentIds:(string|number)[];refColumn?:string;columns?:string[];includeBlank?:boolean};
-export type ExpressionContext = ExpressionUser & { getAggregate?:AggregateReader;metrics?:FormulaEvalMetrics;enableSelectMemo?:boolean; getEqualityRows?:(data:ExpressionTable,column:string,value:Value)=>Record<string,Value>[]|undefined; tableName?: string; columnTypes?:Record<string,string>;tables?: Record<string, ExpressionTable>; getReferenceTable?:(name:string,column:string,id:number)=>ExpressionTable;getTable?: (name: string, columns?: string[]) => ExpressionTable; getRelatedTable?: (name: string, column: string, scope?:RelatedReadScope) => ExpressionTable; getSelectTable?:(name:string,columns:string[],scope:RelatedReadScope)=>ExpressionTable|undefined; refTables?: Record<string, string> };
+export type ExpressionContext = ExpressionUser & { getAggregate?:AggregateReader;metrics?:FormulaEvalMetrics;enableSelectMemo?:boolean; getEqualityRows?:(data:ExpressionTable,column:string,value:Value)=>Record<string,Value>[]|undefined; tableName?: string; columnTypes?:Record<string,string>;tables?: Record<string, ExpressionTable>; getReferenceTable?:(name:string,column:string,id:number)=>ExpressionTable;getTable?: (name: string, columns?: string[]) => ExpressionTable; getRelatedTable?: (name: string, column: string, scope?:RelatedReadScope) => ExpressionTable; getSelectTable?:(name:string,columns:string[],scope:RelatedReadScope)=>ExpressionTable|undefined; getFilteredTable?:(name:string,columns:string[],filterColumn:string,filterValue:Value)=>ExpressionTable|undefined; refTables?: Record<string, string> };
 export type ExpressionOptions = ExpressionContext & { now?: Date; resolve?: (name: string) => Value; userEmail?: string; referenceListTable?: string };
 export function evaluateExpression(source: string | Node, row: Record<string, Value> = {}, options: ExpressionOptions = {}): Value {
   let node: Node;
@@ -505,7 +505,26 @@ export function evaluateExpression(source: string | Node, row: Record<string, Va
           const source=n.args[0];if(source.kind!=='table'&&source.kind!=='related')fail('SELECT ต้องระบุตาราง[คอลัมน์] หรือ Related');
           const requested=[source.name,...scopedColumns([n.args[1]],source.table)],related=source.kind==='related'?relatedDataset(source,requested,scope):null;
           const parentSelected=source.kind==='table'?parentSelectedData(source,requested,n.args[1],scope):undefined;
-          const data=related?related.data:parentSelected||dataset(source.table,requested),distinct=n.args.length===3?asBoolean(arg(2)):false;
+          let filteredSelected:ExpressionTable|undefined;
+          if(source.kind==='table'&&!parentSelected&&options.getFilteredTable){
+            let lead=n.args[1];
+            while(lead.kind==='call'&&lead.name==='AND')lead=lead.args[0];
+            if(lead.kind==='binary'&&['=','=='].includes(lead.op)){
+              for(const [colNode,valNode] of [[lead.left,lead.right],[lead.right,lead.left]]){
+                if(colNode.kind!=='column'||colNode.name==='_THIS')continue;
+                if(valNode.kind==='outer'&&(options.resolve||Object.hasOwn(row,valNode.name))){
+                  const fv=run(valNode,scope);
+                  if(!Array.isArray(fv))filteredSelected=options.getFilteredTable(source.table,requested,colNode.name,fv);
+                  break;
+                }
+                if(valNode.kind==='literal'&&!Array.isArray(valNode.value)){
+                  filteredSelected=options.getFilteredTable(source.table,requested,colNode.name,valNode.value);
+                  break;
+                }
+              }
+            }
+          }
+          const data=related?related.data:parentSelected||filteredSelected||dataset(source.table,requested),distinct=n.args.length===3?asBoolean(arg(2)):false;
           if (referenceResult && source.table !== options.referenceListTable) fail(`สูตร List ต้องดึงจากตาราง ${options.referenceListTable}`);
           if (!data.columns.includes(source.name)) fail(`ไม่พบคอลัมน์ [${source.name}] ในตาราง ${source.table}`);
           const values: string[] = [];
@@ -563,6 +582,7 @@ export function evaluateExpression(source: string | Node, row: Record<string, Va
         case "RIGHT": {const value=arg(0),count=numeric(arg(1));if(!Number.isSafeInteger(count)||count<0)fail("RIGHT จำนวนตัวอักษรต้องเป็นจำนวนเต็มตั้งแต่ 0 ขึ้นไป");if(Array.isArray(value))fail("RIGHT ต้องรับข้อความหรือตัวเลข ไม่ใช่รายการ");result=count===0?"":Array.from(String(value??"")).slice(-count).join("");break;}
         case "TEXT": result=formatExpressionText(arg(0),n.args.length===2?arg(1):undefined);break;
         case "INDEX": {const values=arg(0),index=numeric(arg(1));if(!Array.isArray(values))fail("INDEX ต้องรับรายการ เช่น INDEX([tags], 1)");if(!Number.isSafeInteger(index))fail("INDEX ตำแหน่งต้องเป็นจำนวนเต็ม โดยรายการแรกเริ่มที่ 1");result=index>=1&&index<=values.length?values[index-1]:null;break;}
+        case "ANY": {const values=arg(0);if(!Array.isArray(values))fail("ANY ต้องรับรายการ เช่น ANY(SELECT(items[name], TRUE))");result=values.length?values[0]:null;break;}
         case "LEN": result = Array.from(String(arg(0) ?? "")).length; break;
         case "TRIM": result = String(arg(0) ?? "").trim().replace(/\s+/g, " "); break;
         case "UPPER": result = String(arg(0) ?? "").toUpperCase(); break;
@@ -587,10 +607,10 @@ export function evaluateExpression(source: string | Node, row: Record<string, Va
           if (!Number.isFinite(d.getTime()) || d.toISOString().slice(0, 10) !== date) fail("วันที่ในสูตรไม่ถูกต้อง กรุณาตรวจวัน เดือน และปี");
           result = Number(date.slice(n.name === "YEAR" ? 0 : n.name === "MONTH" ? 5 : 8, n.name === "YEAR" ? 4 : n.name === "MONTH" ? 7 : 10)); break;
         }
-        case "ROUND": { const v = numeric(arg(0)); result = Math.sign(v) * Math.round(Math.abs(v)); break; }
+        case "ROUND": { const v = numeric(arg(0)); const digits = n.args.length === 2 ? numeric(arg(1)) : 0; if (!Number.isSafeInteger(digits) || digits < 0 || digits > 10) fail("ROUND จำนวนทศนิยมต้องเป็นจำนวนเต็ม 0 ถึง 10"); const factor = 10 ** digits; result = digits === 0 ? Math.sign(v) * Math.round(Math.abs(v)) : (Math.sign(v) * Math.round(Math.abs(v) * factor)) / factor; if (Object.is(result, -0)) result = 0; break; }
         case "ABS": result = Math.abs(numeric(arg(0))); break;
-        case "MIN": result = Math.min(...n.args.map(a => numeric(run(a, scope)))); break;
-        case "MAX": result = Math.max(...n.args.map(a => numeric(run(a, scope)))); break;
+        case "MIN": { if (n.args.length === 1) { const native = options.getAggregate?.("MIN", n.args[0], name => options.resolve ? options.resolve(name) : Object.hasOwn(row, name) ? row[name] ?? null : fail(`ไม่พบคอลัมน์ [${name}]`)); if (native !== undefined) { if (options.metrics) options.metrics.sqlAggregates = (options.metrics.sqlAggregates || 0) + 1; result = native; break; } } const first = n.args.length === 1 ? arg(0) : undefined; const nums = n.args.length === 1 && Array.isArray(first) ? first.filter(v => !isBlank(v)).map(v => numeric(v)) : n.args.length === 1 ? [numeric(first as Value)] : n.args.map(a => numeric(run(a, scope))); if (!nums.length) { result = null; break; } let best = nums[0]; for (let i = 1; i < nums.length; i++) if (nums[i] < best) best = nums[i]; result = best; break; }
+        case "MAX": { if (n.args.length === 1) { const native = options.getAggregate?.("MAX", n.args[0], name => options.resolve ? options.resolve(name) : Object.hasOwn(row, name) ? row[name] ?? null : fail(`ไม่พบคอลัมน์ [${name}]`)); if (native !== undefined) { if (options.metrics) options.metrics.sqlAggregates = (options.metrics.sqlAggregates || 0) + 1; result = native; break; } } const first = n.args.length === 1 ? arg(0) : undefined; const nums = n.args.length === 1 && Array.isArray(first) ? first.filter(v => !isBlank(v)).map(v => numeric(v)) : n.args.length === 1 ? [numeric(first as Value)] : n.args.map(a => numeric(run(a, scope))); if (!nums.length) { result = null; break; } let best = nums[0]; for (let i = 1; i < nums.length; i++) if (nums[i] > best) best = nums[i]; result = best; break; }
         default: return fail(`ไม่รองรับฟังก์ชัน ${n.name}`);
       }
     }

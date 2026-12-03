@@ -1,3 +1,4 @@
+import {getSystemRuntime,isUniversalPostgresRuntime} from "@/lib/system-runtime";
 import {withAuth} from "@/lib/auth-api";
 import { db } from "@/lib/db";
 import { bad } from "@/lib/api";
@@ -9,4 +10,11 @@ async function handleGET(_req: Request, { params }: { params: { id: string } }) 
   return new Response(new Uint8Array(image.data), { headers: { "Content-Type": image.mime, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=31536000, immutable" } });
 }
 
-export const GET = withAuth(handleGET);
+const legacyGET = withAuth(handleGET);
+export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
+  if (isUniversalPostgresRuntime()) {
+    const { id } = await ctx.params;
+    return (await getSystemRuntime()).images.download(req, id);
+  }
+  return legacyGET(req, ctx as never);
+}

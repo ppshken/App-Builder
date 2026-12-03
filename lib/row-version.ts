@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {AuthError} from './auth';
+import {AuthError} from './auth-error';
 import type {Column} from './columns';
 export function rowVersion(table:string,cols:Column[],row:Record<string,any>){return createHash('sha256').update(JSON.stringify([table,row.id,cols.filter(c=>!c.is_virtual).map(c=>[c.name,c.type,row[c.name]??null])])).digest('hex');}
 export function assertRowVersion(table:string,cols:Column[],row:Record<string,any>|undefined,version:unknown){

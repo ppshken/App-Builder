@@ -1,3 +1,4 @@
+import {getSystemRuntime,isUniversalPostgresRuntime} from '@/lib/system-runtime';
 import { withAuth } from "../../../../lib/auth-api";
 import { currentDevelopment } from "../../../../lib/development-context";
 import { columnsOf, db, tableExists } from "../../../../lib/db";
@@ -19,7 +20,7 @@ function reply(body: object, status = 200) {
   return Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 }
 
-export const POST = withAuth(async (req: Request) => {
+const legacyPOST = withAuth(async (req: Request) => {
   const user = currentUser();
   if (!user || !currentAccess().builder) return reply({ error: "เฉพาะผู้พัฒนาแอปที่ใช้ผู้ช่วย AI ได้" }, 403);
   const provider = process.env.NOCODE_AI_PROVIDER || "openai";
@@ -350,3 +351,5 @@ export const POST = withAuth(async (req: Request) => {
     inFlight--;
   }
 });
+
+export async function POST(req: Request, ctx: unknown) { if (isUniversalPostgresRuntime()) return (await getSystemRuntime()).tools.aiHandler(req); return legacyPOST(req, ctx as never); }

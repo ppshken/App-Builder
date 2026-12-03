@@ -2,7 +2,8 @@ import type Database from 'better-sqlite3';
 import {createHash} from 'node:crypto';
 export const RELEASE_REVISION_SCHEMA='CREATE TABLE IF NOT EXISTS _release_data_versions(table_name TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0)';
 const globals=['_users','_roles','_user_profiles','_application_members','_application_local_roles','_application_role_tables','_application_role_actions','_application_role_rows','_role_tables','_role_actions','_role_row_rules'];
-export function releaseTrackedGlobals(database:Database.Database){return (database.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as {name:string}[]).map(t=>t.name).filter(name=>globals.includes(name)||/^(?:_a_[a-f0-9]{24})?_user_setting_(?:defs|values)$/.test(name));}
+export function isReleaseTrackedGlobal(name:string){return globals.includes(name)||/^(?:_a_[a-f0-9]{24})?_user_setting_(?:defs|values)$/.test(name);}
+export function releaseTrackedGlobals(database:Database.Database){return (database.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as {name:string}[]).map(t=>t.name).filter(isReleaseTrackedGlobal);}
 export function releaseRevisionTriggers(table:string){
  if(!/^[a-z_][a-z0-9_]{0,127}$/.test(table))throw Error('Invalid release tracking table');
  const prefix='_release_rev_'+createHash('sha256').update(table).digest('hex').slice(0,24);

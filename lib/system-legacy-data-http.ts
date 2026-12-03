@@ -1,0 +1,1609 @@
+import {createHash} from 'node:crypto';
+import {tableAccess} from './access';
+import {applicationTable} from './application-context';
+import {evaluateAsyncExpression} from './async-expression';
+import {withAuditActor} from './audit-context';
+import {AuthError} from './auth-error';
+import {authFailure,authJsonResponse} from './auth-http-response';
+import {assertSameOrigin,cookieToken} from './auth-request';
+import {FORMULA_FIELDS,IDENT,labelImageColumn,labelTextColumn,normalizeValue,refTablesOf,type Column} from './columns';
+import type {DatabaseFilter,DatabaseSession,UniversalDatabase} from './database-core';
+import {asBoolean,directTableReferences,parentSelectReferences,referencePaths,references,relatedReferences,tableReferences,unboundedTableReferences,type ExpressionTable,type Value} from './expression';
+import {protectedRequestIdentityOptions} from './request-identity';
+import {applicationEq as eq} from './system-application-access';
+import {recordSystemWorkflowEvent} from './system-automation-engine';
+import {systemExpressionReader} from './system-expression-reader';
+import {deleteManagedTableRow} from './system-managed-delete';
+import {expressionEvalOptions,loadNormalizedRow,prepareManagedActionInsert,saveManagedTableChildren,updateManagedActionRow} from './system-managed-form';
+import {managedMutationRow,systemManagedTableColumns,systemRowPredicate,type ManagedRuntimeContext} from './system-managed-runtime';
+import {SystemRequestIdentity} from './system-request-identity';
+import {assertRowVersion,rowVersion} from './row-version';
+import {saveSystemImage} from './system-images-http';
+import {imageMime} from './images';
+import {visibleColumns} from './views';
+import {parseFilters,matchesFilters} from './data-filters';
+import {dataStyleFor,type DataStyle,type ValueStyle} from './data-decoration';
+import {eventDays} from './special-view-data';
+import {compileSliceToSqlFilters,type SliceSqlPlan} from './system-slice-sql';
+import {runFormSavedSystemAction} from './system-action-engine';
+import {formulaInputColumns,readMetrics} from './formula-performance';
+
+function replaceTokens(value:unknown,mapping:Record<string,string>):unknown{
+  if(typeof value==='string')return mapping[value]??value;
+  if(Array.isArray(value))return value.map(item=>replaceTokens(item,mapping));
+  if(value&&typeof value==='object'){
+    return Object.fromEntries(Object.entries(value as Record<string,unknown>).map(([k,v])=>[k,replaceTokens(v,mapping)]));
+  }
+  return value;
+}
+
+async function readDataBody(request:Request,session:DatabaseSession,appId:string,userId:number,table:string):Promise<{body:Record<string,unknown>;image_urls:Record<string,string>}>{
+  const ct=(request.headers.get('content-type')||'').toLowerCase();
+  const image_urls:Record<string,string>={};
+  if(ct.includes('multipart/form-data')){
+    const form=await request.formData();
+    const rawValues=form.get('values')??form.get('payload')??form.get('data');
+    let obj:Record<string,unknown>={};
+    if(typeof rawValues==='string'&&rawValues.trim()){
+      const parsed:unknown=JSON.parse(rawValues);
+      if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))obj=parsed as Record<string,unknown>;
+    }
+    const rawImages=form.get('images');
+    const descriptors:Array<{token:string;table?:string;column?:string}>=[];
+    if(typeof rawImages==='string'&&rawImages.trim()){
+      try{
+        const parsed=JSON.parse(rawImages);
+        if(Array.isArray(parsed))descriptors.push(...parsed);
+      }catch{/* ignore */}
+    }
+    for(let i=0;i<descriptors.length;i++){
+      const desc=descriptors[i];
+      const file=form.get('file_'+i);
+      if(file&&typeof file==='object'&&'arrayBuffer' in file&&file.size>0){
+        const bytes=Buffer.from(await file.arrayBuffer());
+        const mime=imageMime(bytes);
+        if(!mime)throw new AuthError('ชนิดรูปภาพไม่ถูกต้อง',415);
+        const saved=await saveSystemImage(session,bytes,mime,{app_id:appId,user_id:userId,table:desc.table||table,column:desc.column||'',name:file.name});
+        if(desc.token)image_urls[desc.token]=saved.url;
+      }
+    }
+    if(Object.keys(image_urls).length){
+      obj=replaceTokens(obj,image_urls) as Record<string,unknown>;
+    }
+    const entries:[string,FormDataEntryValue][]=[];
+    form.forEach((val,key)=>entries.push([key,val]));
+    for(const [key,val] of entries){
+      if(['values','payload','data','images'].includes(key)||/^file_\d+$/.test(key))continue;
+      if(typeof val==='string'){
+        if(!Object.hasOwn(obj,key))obj[key]=val;
+      }else if(val&&typeof val==='object'&&'arrayBuffer' in val&&val.size>0){
+        const bytes=Buffer.from(await val.arrayBuffer());
+        const mime=imageMime(bytes);
+        if(!mime)throw new AuthError('ชนิดรูปภาพไม่ถูกต้อง',415);
+        const saved=await saveSystemImage(session,bytes,mime,{app_id:appId,user_id:userId,table,column:key,name:val.name});
+        obj[key]=saved.url;
+      }
+    }
+    return {body:obj,image_urls};
+  }
+  const parsed:unknown=await request.json();
+  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new AuthError('รูปแบบข้อมูลไม่ถูกต้อง',400);
+  return {body:parsed as Record<string,unknown>,image_urls};
+}
+
+type RefResolved={label:string;image?:string;decoration?:ValueStyle};
+
+async function loadRefDecoration(
+  session:DatabaseSession,
+  appId:string,
+  refTable:string,
+  labelCol:string,
+):Promise<DataStyle|undefined>{
+  try{
+    const {rows}=await session.execute({
+      kind:'select',
+      table:applicationTable(appId,'_views'),
+      columns:['name','kind','position','pos','display_json'],
+      filters:[eq('table_name',refTable)],
+      limit:100,
+    });
+    const eligible=rows.filter(v=>['detail','list','table'].includes(String(v.kind||'')));
+    const rank=(v:Record<string,unknown>)=>{
+      const kind=String(v.kind||''),position=String(v.position||'');
+      if(kind==='detail'&&position==='ref')return 0;
+      if(kind==='detail')return 1;
+      if(position==='primary')return 2;
+      return 3;
+    };
+    eligible.sort((a,b)=>{
+      const ra=rank(a)-rank(b);
+      if(ra!==0)return ra;
+      const pa=Number(a.pos??0)-Number(b.pos??0);
+      if(pa!==0)return pa;
+      return String(a.name||'').localeCompare(String(b.name||''));
+    });
+    for(const view of eligible){
+      try{
+        const display=JSON.parse(String(view.display_json||'{}')) as {data_styles?:Record<string,DataStyle>};
+        const found=display.data_styles?.[labelCol];
+        if(found)return found;
+      }catch{/* ignore malformed view json */}
+    }
+  }catch{/* ignore if _views table unavailable */}
+  return undefined;
+}
+
+async function resolveRefLabelsForRows(
+  session:DatabaseSession,
+  context:ManagedRuntimeContext,
+  columns:Column[],
+  rows:Record<string,Value>[],
+  sharedReader?:ReturnType<typeof systemExpressionReader>,
+):Promise<Map<string,Map<number,RefResolved>>>{
+  const refCols=columns.filter(c=>c.type==='ref'&&c.ref_table&&tableAccess(context.access,c.ref_table).read);
+  if(!refCols.length||!rows.length)return new Map();
+
+  const idsByTable=new Map<string,Set<number>>();
+  for(const col of refCols){
+    const tbl=col.ref_table!;
+    let set=idsByTable.get(tbl);
+    if(!set){set=new Set<number>();idsByTable.set(tbl,set);}
+    for(const row of rows){
+      const val=row[col.name];
+      if(val!=null&&val!==''&&Number.isSafeInteger(Number(val))&&Number(val)>0){
+        set.add(Number(val));
+      }
+    }
+  }
+
+  const byTable=new Map<string,Map<number,RefResolved>>();
+
+  for(const [refTable,idSet] of idsByTable){
+    if(!idSet.size)continue;
+    const reader=systemExpressionReader(session,context);
+    const {columns:refSchema}=await systemManagedTableColumns(session,context.application.id,refTable);
+    const refPhysical=refSchema.filter(c=>!c.is_virtual);
+    const labelCol=labelTextColumn(refSchema);
+    const imageCol=refSchema.find(c=>c.type==='image'&&c.is_label)?.name??null;
+    const decoration=labelCol?await loadRefDecoration(session,context.application.id,refTable,labelCol):undefined;
+    const decorationDeps:string[]=[];
+    if(decoration?.rules?.length){
+      for(const rule of decoration.rules){
+        try{
+          for(const dep of references(rule.condition)){
+            if(dep!=='_THIS'&&!decorationDeps.includes(dep))decorationDeps.push(dep);
+          }
+        }catch{/* ignore */}
+      }
+    }
+    const requestedNames=[...(labelCol?[labelCol]:[]),...(imageCol?[imageCol]:[]),...decorationDeps];
+    const refVirtuals=neededVirtualColumns(refSchema,requestedNames);
+    const needsVirtual=refVirtuals.length>0;
+
+    const selectSet=new Set<string>(['id']);
+    if(needsVirtual){
+      for(const c of refPhysical)selectSet.add(c.name);
+    }else{
+      for(const name of requestedNames){
+        if(refPhysical.some(c=>c.name===name))selectSet.add(name);
+      }
+    }
+    const selectCols=[...selectSet];
+    const textCols=['id',...refPhysical.filter(c=>['ref','user'].includes(c.type)&&selectSet.has(c.name)).map(c=>c.name)];
+
+    const ids=[...idSet];
+    const rawRefRows:Record<string,unknown>[]=[];
+    for(let offset=0;offset<ids.length;offset+=500){
+      const chunk=ids.slice(offset,offset+500);
+      const res=await session.execute({
+        kind:'select',
+        table:'t_'+refTable,
+        columns:selectCols,
+        textColumns:textCols,
+        filters:[{column:'id',operator:'in',values:chunk}],
+        limit:chunk.length,
+      });
+      rawRefRows.push(...res.rows);
+    }
+
+    const refEvalOpts=needsVirtual?await expressionEvalOptions(session,context,refTable,refSchema):null;
+    const decoEvalOpts=decoration?{userEmail:context.user.email,userId:context.user.id}:undefined;
+    const map=new Map<number,RefResolved>();
+
+    for(const raw of rawRefRows){
+      const refId=Number(raw.id);
+      if(needsVirtual&&refEvalOpts){
+        const refRow:Record<string,Value>={
+          id:refId,
+          ...Object.fromEntries(refPhysical.map(c=>[c.name,normalizeValue(c,raw[c.name])])),
+        };
+        for(const vc of refVirtuals){
+          try{refRow[vc.name]=await evaluateAsyncExpression(vc.virtual_expr!,refRow,reader,refEvalOpts);}
+          catch{refRow[vc.name]=null;}
+        }
+        const lbl=labelCol&&refRow[labelCol]!=null&&refRow[labelCol]!==''?String(refRow[labelCol]):String(refId);
+        const img=imageCol&&typeof refRow[imageCol]==='string'&&refRow[imageCol]?String(refRow[imageCol]):undefined;
+        const deco=decoration&&labelCol?dataStyleFor(labelCol,refRow,decoration,decoEvalOpts).appearance:undefined;
+        map.set(refId,{label:lbl,...(img?{image:img}:{}),...(deco?{decoration:deco}:{})});
+      }else{
+        const refRow:Record<string,Value>=decoration
+          ? {
+              id:refId,
+              ...Object.fromEntries(refPhysical.filter(c=>selectSet.has(c.name)).map(c=>[c.name,normalizeValue(c,raw[c.name])])),
+            }
+          : {id:refId};
+        const lbl=labelCol&&raw[labelCol]!=null&&raw[labelCol]!==''?String(raw[labelCol]):String(refId);
+        const img=imageCol&&typeof raw[imageCol]==='string'&&raw[imageCol]?String(raw[imageCol]):undefined;
+        const deco=decoration&&labelCol?dataStyleFor(labelCol,refRow,decoration,decoEvalOpts).appearance:undefined;
+        map.set(refId,{label:lbl,...(img?{image:img}:{}),...(deco?{decoration:deco}:{})});
+      }
+    }
+    byTable.set(refTable,map);
+  }
+
+  const byColumn=new Map<string,Map<number,RefResolved>>();
+  for(const col of refCols){
+    const map=byTable.get(col.ref_table!);
+    if(map)byColumn.set(col.name,map);
+  }
+  return byColumn;
+}
+
+function applyRefLabels(enriched:Record<string,unknown>,row:Record<string,Value>,refLabels:Map<string,Map<number,RefResolved>>){
+  for(const [colName,map] of refLabels){
+    const val=row[colName];
+    if(val!=null&&val!==''&&Number.isSafeInteger(Number(val))){
+      const resolved=map.get(Number(val));
+      const label=resolved?.label??String(val);
+      enriched[colName+'_label']=label;
+      enriched[colName+'__label']=label;
+      if(resolved?.image)enriched[colName+'__image']=resolved.image;
+      if(resolved?.decoration)enriched[colName+'__decoration']=resolved.decoration;
+    }
+  }
+}
+
+function neededVirtualColumns(columns:Column[],requested?:Iterable<string>):Column[]{
+  const virtuals=columns.filter(c=>c.is_virtual&&c.virtual_expr?.trim());
+  if(!requested)return virtuals;
+  const needed=new Set<string>();
+  const queue=[...requested];
+  while(queue.length){
+    const name=queue.shift()!;
+    if(needed.has(name))continue;
+    needed.add(name);
+    const col=virtuals.find(c=>c.name===name);
+    if(col?.virtual_expr){
+      try{for(const dep of references(col.virtual_expr))if(!needed.has(dep))queue.push(dep);}catch{/* ignore */}
+    }
+  }
+  return virtuals.filter(c=>needed.has(c.name));
+}
+
+async function loadVisibleRows(
+  session:DatabaseSession,
+  context:ManagedRuntimeContext,
+  table:string,
+  columns:Column[],
+  limit=1000,
+  opts?:{filters?:DatabaseFilter[];onlyVirtuals?:Iterable<string>;skipRefLabels?:boolean},
+){
+  const physical=columns.filter(c=>!c.is_virtual);
+  const rawRows=(await session.execute({
+    kind:'select',
+    table:'t_'+table,
+    columns:['id',...physical.map(c=>c.name)],
+    textColumns:['id',...physical.filter(c=>['ref','user'].includes(c.type)).map(c=>c.name)],
+    ...(opts?.filters?.length?{filters:opts.filters}:{}),
+    order:[{column:'id',descending:true}],
+    limit:Math.min(1000,Math.max(1,limit)),
+  })).rows;
+  const readRule=context.access.owner||context.access.builder?'':context.access.rowRules?.[table+':read'];
+  const allowed=readRule?await systemRowPredicate(session,readRule,physical,context.user,context.access):null;
+  const visible=allowed?rawRows.filter(allowed):rawRows;
+
+  const virtuals=opts?.onlyVirtuals!==undefined?neededVirtualColumns(columns,opts.onlyVirtuals):columns.filter(c=>c.is_virtual&&c.virtual_expr?.trim());
+  const reader=systemExpressionReader(session,context);
+  const evalOpts=virtuals.length?await expressionEvalOptions(session,context,table,columns):null;
+
+  const evaluatedRows:Record<string,Value>[]=[];
+  for(const raw of visible){
+    const row:Record<string,Value>={
+      id:Number(raw.id),
+      ...Object.fromEntries(physical.map(c=>[c.name,normalizeValue(c,raw[c.name])])),
+    };
+    if(virtuals.length&&evalOpts){
+      for(const vc of virtuals){
+        try{row[vc.name]=await evaluateAsyncExpression(vc.virtual_expr!,row,reader,evalOpts);}
+        catch{row[vc.name]=null;}
+      }
+    }
+    evaluatedRows.push(row);
+  }
+
+  const refLabels=opts?.skipRefLabels?new Map<string,Map<number,RefResolved>>():await resolveRefLabelsForRows(session,context,columns,evaluatedRows,reader);
+  const selfLabelCol=labelTextColumn(columns);
+  const selfImageCol=columns.find(c=>c.type==='image'&&c.is_label)?.name??null;
+  const out:Record<string,unknown>[]=[];
+  for(const row of evaluatedRows){
+    const enriched:Record<string,unknown>={
+      ...row,
+      __version:rowVersion(table,physical,row),
+      __label:selfLabelCol&&row[selfLabelCol]!=null?String(row[selfLabelCol]):String(row.id),
+      ...(selfImageCol&&typeof row[selfImageCol]==='string'?{__image:row[selfImageCol]}:{}),
+    };
+    if(!opts?.skipRefLabels)applyRefLabels(enriched,row,refLabels);
+    out.push(enriched);
+  }
+  return out;
+}
+
+export function createSystemLegacyDataHttp(database:UniversalDatabase){
+  const identity=new SystemRequestIdentity(database);
+
+  async function resolveContext(request:Request,write:boolean){
+    if(write)assertSameOrigin(request);
+    const token=cookieToken(request.headers.get('cookie'));
+    if(!token)throw new AuthError('กรุณาเข้าสู่ระบบก่อนใช้งาน',401);
+    const url=new URL(request.url),options=protectedRequestIdentityOptions(request,url);
+    const resolved=await identity.resolve(token,options);
+    if(!resolved.user)throw new AuthError('กรุณาเข้าสู่ระบบก่อนใช้งาน',401);
+    if(!resolved.application)throw new AuthError('กรุณาเลือกแอป',400);
+    return {token,url,context:{user:resolved.user,application:resolved.application,access:resolved.access} as ManagedRuntimeContext};
+  }
+
+  return {
+    async getData(request:Request,table:string){
+      try{
+        if(!IDENT.test(table))throw new AuthError('ชื่อตารางไม่ถูกต้อง',400);
+        const {token,url,context}=await resolveContext(request,false);
+        if(!tableAccess(context.access,table).read)throw new AuthError('ไม่มีสิทธิ์ดูข้อมูลของตารางนี้',403);
+        const data=await database.transaction(async session=>{
+          const {definition,columns}=await systemManagedTableColumns(session,context.application.id,table);
+          const physical=columns.filter(c=>!c.is_virtual);
+          const reader=systemExpressionReader(session,context);
+          const evalOpts=await expressionEvalOptions(session,context,table,columns);
+
+          if(url.searchParams.get('create_check')==='1'){
+            if(!tableAccess(context.access,table).create)return {allowed:false,message:'ไม่มีสิทธิ์เพิ่มข้อมูลในตารางนี้'};
+            const createIf=String(definition.create_if||'').trim();
+            if(!createIf)return {allowed:true,message:''};
+            const ok=asBoolean(await evaluateAsyncExpression(createIf,{},reader,evalOpts));
+            return {allowed:ok,message:ok?'':String(definition.create_error||'ไม่สามารถเพิ่มข้อมูลได้ตามเงื่อนไขของตาราง')};
+          }
+
+          if(url.searchParams.get('defaults')==='1'){
+            if(!tableAccess(context.access,table).create)throw new AuthError('ไม่มีสิทธิ์เพิ่มข้อมูลในตารางนี้',403);
+            const rowCtx:Record<string,Value>={id:null};
+            for(const col of columns)rowCtx[col.name]=['list','enumlist'].includes(col.type)?[]:null;
+            for(const col of physical){
+              if(col.default_expr?.trim()){
+                const computed=await evaluateAsyncExpression(col.default_expr,rowCtx,reader,evalOpts);
+                rowCtx[col.name]=normalizeValue(col,computed);
+              }
+            }
+            const values:Record<string,unknown>=Object.fromEntries(physical.map(c=>[c.name,c.type==='yesno'?(rowCtx[c.name]??null):rowCtx[c.name]]));
+            const previewEmail=(request.headers.get('x-nocode-preview-email')||'').toLowerCase();
+            const epoch=createHash('sha256').update(context.application.id).digest('hex').slice(0,32);
+            const boundary=createHash('sha256').update(JSON.stringify([context.application.id,'',context.user.id,previewEmail])).digest('hex');
+            return {submission_context:`${epoch}.${boundary}.${Date.now()}`,values};
+          }
+
+          const filters=parseFilters(url.searchParams.get('filters'),columns);
+
+          if(url.searchParams.has('options_for')){
+            const optCol=url.searchParams.get('options_for')||'';
+            const foundCol=columns.find(c=>c.name===optCol);
+            if(!foundCol)return {options:[],empty:false,truncated:false};
+            const wantCounts=url.searchParams.get('option_counts')==='1';
+            const optQ=(url.searchParams.get('option_q')||'').trim().toLowerCase();
+            const neededOptVirtuals=[optCol,...filters.map(f=>f.column)];
+            let sampleRows=await loadVisibleRows(session,context,table,columns,1000,{onlyVirtuals:neededOptVirtuals});
+            if(filters.length)sampleRows=sampleRows.filter(r=>matchesFilters(r,filters,columns));
+            const counts=new Map<string,{label:string;count:number}>();
+            let emptyCount=0;
+            for(const r of sampleRows){
+              const v=r[optCol];
+              if(v===null||v===undefined||v===''){emptyCount++;continue;}
+              const s=String(v);
+              const lbl=foundCol.type==='ref'?String(r[optCol+'__label']??s):s;
+              if(optQ&&!lbl.toLowerCase().includes(optQ)&&!s.toLowerCase().includes(optQ))continue;
+              const prev=counts.get(s);
+              if(prev)prev.count++;
+              else counts.set(s,{label:lbl,count:1});
+            }
+            const allOpts=[...counts.entries()].map(([value,info])=>({value,label:info.label,...(wantCounts?{count:info.count}:{})}));
+            return {
+              options:allOpts.slice(0,500),
+              empty:emptyCount>0,
+              truncated:allOpts.length>500,
+              ...(wantCounts?{total:sampleRows.length,empty_count:emptyCount}:{}),
+            };
+          }
+
+          const singleId=url.searchParams.get('id');
+          const sliceName=url.searchParams.get('slice');
+          const q=(url.searchParams.get('q')||'').trim().toLowerCase();
+          const sortCol=url.searchParams.get('sort')||'id';
+          const sortDir=(url.searchParams.get('dir')||'desc').toLowerCase()==='asc'?1:-1;
+          const readRule=context.access.owner||context.access.builder?'':context.access.rowRules?.[table+':read'];
+          const sortIsPhysical=sortCol==='id'||physical.some(c=>c.name===sortCol);
+          const allFiltersPhysical=filters.every(f=>physical.some(c=>c.name===f.column));
+
+          let sliceFilterExpr='';
+          let sliceSqlPlan:SliceSqlPlan|null=null;
+          if(sliceName&&singleId===null){
+            if(!IDENT.test(sliceName))throw new AuthError('ชื่อ Slice ไม่ถูกต้อง',400);
+            const slice=(await session.execute({
+              kind:'select',table:applicationTable(context.application.id,'_slices'),
+              columns:['filter_expr'],filters:[eq('name',sliceName),eq('table_name',table)],limit:1,
+            })).rows[0];
+            sliceFilterExpr=String(slice?.filter_expr||'').trim();
+            if(sliceFilterExpr){
+              sliceSqlPlan=compileSliceToSqlFilters(sliceFilterExpr,columns,{
+                userEmail:evalOpts.userEmail,
+                userId:evalOpts.userId,
+                userRole:evalOpts.userRole,
+                userRoleKey:evalOpts.userRoleKey,
+                now:evalOpts.now,
+              });
+            }else{
+              sliceSqlPlan={mode:'all'};
+            }
+          }
+
+          // Fast SQL pagination + SQL Search, Filter & Slice Pushdown for ANY table size (50k / 300k / 1M+ rows)
+          if(url.searchParams.has('page')&&singleId===null&&(!sliceName||sliceSqlPlan!==null)&&!readRule&&sortIsPhysical&&allFiltersPhysical){
+            const size=Math.max(1,Math.min(200,Number(url.searchParams.get('page_size')||25)));
+            if(sliceSqlPlan?.mode==='none'){
+              return {rows:[],total:0,page:1,page_size:size,pages:1};
+            }
+            const sqlFilters:DatabaseFilter[]=[...(sliceSqlPlan?.mode==='filters'?sliceSqlPlan.filters:[])];
+            for(const f of filters){
+              const col=physical.find(c=>c.name===f.column)!;
+              const isNum=['number','decimal','price','percent','rating','yesno','ref','user'].includes(col.type);
+              const isList=['list','enumlist'].includes(col.type);
+              if(f.op==='empty'){
+                sqlFilters.push({column:col.name,operator:'isEmpty',value:isList?'list':isNum?'numeric':'text'});
+              }else if(f.op==='not_empty'){
+                sqlFilters.push({column:col.name,operator:'isNotEmpty',value:isList?'list':isNum?'numeric':'text'});
+              }else if(f.op==='contains'){
+                sqlFilters.push({column:col.name,operator:'asciiContains',value:String(f.value??'')});
+              }else{
+                const rawVal=isList?String(f.value??''):normalizeValue(col,f.value);
+                const dbVal=Array.isArray(rawVal)?JSON.stringify(rawVal):rawVal;
+                const op=f.op==='ne'?'neOrNull':f.op==='gte'?'gte':f.op==='lte'?'lte':'eq';
+                sqlFilters.push({column:col.name,operator:op,value:dbVal});
+              }
+            }
+            let searchAnyOf:DatabaseFilter[][]|undefined;
+            if(q){
+              const branches:DatabaseFilter[][]=[[{column:'id',operator:'asciiContains',value:q}]];
+              for(const col of physical){
+                if(branches.length>=56)break;
+                if(['image','file','signature'].includes(col.type))continue;
+                branches.push([{column:col.name,operator:'asciiContains',value:q}]);
+                // Also match Ref target labels in SQL (e.g. searching car license plate in inspection!)
+                if(col.type==='ref'&&col.ref_table&&tableAccess(context.access,col.ref_table).read&&branches.length<62){
+                  try{
+                    const {columns:refCols}=await systemManagedTableColumns(session,context.application.id,col.ref_table);
+                    const refTextCols=refCols.filter(rc=>!rc.is_virtual&&['text','longtext','email','phone','url','enum'].includes(rc.type)).slice(0,8);
+                    if(refTextCols.length){
+                      const refMatches=(await session.execute({
+                        kind:'select',table:'t_'+col.ref_table,columns:['id'],textColumns:['id'],
+                        anyOf:refTextCols.map(rc=>[{column:rc.name,operator:'asciiContains' as const,value:q}]),
+                        limit:500,
+                      })).rows.map(r=>Number(r.id)).filter(n=>Number.isSafeInteger(n)&&n>0);
+                      if(refMatches.length)branches.push([{column:col.name,operator:'in',values:refMatches}]);
+                    }
+                  }catch{/* ignore inaccessible ref */}
+                }
+              }
+              searchAnyOf=branches;
+            }
+            const total=Number((await session.execute({
+              kind:'countRows',table:'t_'+table,
+              ...(sqlFilters.length?{filters:sqlFilters}:{}),
+              ...(searchAnyOf?{anyOf:searchAnyOf}:{}),
+            })).rows[0]?.count??0);
+            const pages=Math.max(1,Math.ceil(total/size));
+            const page=Math.max(1,Math.min(pages,Number(url.searchParams.get('page')||1)));
+            const rawPage=total===0?[]:(await session.execute({
+              kind:'select',table:'t_'+table,
+              columns:['id',...physical.map(c=>c.name)],
+              textColumns:['id',...physical.filter(c=>['ref','user'].includes(c.type)).map(c=>c.name)],
+              ...(sqlFilters.length?{filters:sqlFilters}:{}),
+              ...(searchAnyOf?{anyOf:searchAnyOf}:{}),
+              order:sortCol==='id'?[{column:'id',descending:sortDir<0}]:[{column:sortCol,descending:sortDir<0},{column:'id',descending:sortDir<0}],
+              limit:size,offset:(page-1)*size,
+            })).rows;
+            const fieldsParam=url.searchParams.get('fields');
+            let requestedFields:string[]|undefined;
+            if(fieldsParam){
+              try{
+                const parsed=JSON.parse(fieldsParam);
+                if(Array.isArray(parsed))requestedFields=parsed.filter((f):f is string=>typeof f==='string');
+              }catch{/* ignore */}
+            }
+            const selfLabelCol=labelTextColumn(columns);
+            const selfImageCol=columns.find(c=>c.type==='image'&&c.is_label)?.name??null;
+            const virtuals=requestedFields
+              ? neededVirtualColumns(columns,[...requestedFields,...(selfLabelCol?[selfLabelCol]:[]),...(selfImageCol?[selfImageCol]:[])])
+              : columns.filter(c=>c.is_virtual&&c.virtual_expr?.trim());
+            const evaluatedPage:Record<string,Value>[]=[];
+            for(const raw of rawPage){
+              const row:Record<string,Value>={
+                id:Number(raw.id),
+                ...Object.fromEntries(physical.map(c=>[c.name,normalizeValue(c,raw[c.name])])),
+              };
+              if(virtuals.length){
+                for(const vc of virtuals){
+                  try{row[vc.name]=await evaluateAsyncExpression(vc.virtual_expr!,row,reader,evalOpts);}
+                  catch{row[vc.name]=null;}
+                }
+              }
+              evaluatedPage.push(row);
+            }
+            const refColsForPage=requestedFields
+              ? columns.filter(c=>requestedFields!.includes(c.name)||c.name===selfLabelCol)
+              : columns;
+            const refLabels=await resolveRefLabelsForRows(session,context,refColsForPage,evaluatedPage,reader);
+            const pageRows:Record<string,unknown>[]=[];
+            for(const row of evaluatedPage){
+              const enriched:Record<string,unknown>={
+                ...row,
+                __version:rowVersion(table,physical,row),
+                __label:selfLabelCol&&row[selfLabelCol]!=null?String(row[selfLabelCol]):String(row.id),
+                ...(selfImageCol&&typeof row[selfImageCol]==='string'?{__image:row[selfImageCol]}:{}),
+              };
+              applyRefLabels(enriched,row,refLabels);
+              pageRows.push(enriched);
+            }
+            return {rows:pageRows,total,page,page_size:size,pages};
+          }
+
+          let rows:Record<string,unknown>[];
+          if(singleId!==null){
+            const id=Number(singleId);
+            if(!/^[1-9]\d*$/.test(singleId)||!Number.isSafeInteger(id))throw new AuthError('รหัสแถวไม่ถูกต้อง',400);
+            const raw=await loadNormalizedRow(session,table,columns,id);
+            const visible=raw&&(!readRule||(await systemRowPredicate(session,readRule,physical,context.user,context.access))(raw));
+            if(visible&&raw){
+              const rowObj:Record<string,Value>={...raw};
+              const virtuals=columns.filter(c=>c.is_virtual&&c.virtual_expr?.trim());
+              for(const vc of virtuals){
+                try{rowObj[vc.name]=await evaluateAsyncExpression(vc.virtual_expr!,rowObj,reader,evalOpts);}
+                catch{rowObj[vc.name]=null;}
+              }
+              const enriched:Record<string,unknown>={...rowObj,__version:rowVersion(table,physical,rowObj)};
+              const lblCol=labelTextColumn(columns);
+              const imgCol=columns.find(c=>c.type==='image'&&c.is_label)?.name??null;
+              enriched.__label=lblCol&&rowObj[lblCol]!=null?String(rowObj[lblCol]):String(id);
+              if(imgCol&&typeof rowObj[imgCol]==='string')enriched.__image=rowObj[imgCol];
+              const refLabels=await resolveRefLabelsForRows(session,context,columns,[rowObj],reader);
+              applyRefLabels(enriched,rowObj,refLabels);
+              rows=[enriched];
+            }else rows=[];
+          }else if(sliceName&&sliceFilterExpr){
+            // Virtual/complex Slice fallback: scan all rows (up to 10k), compute ONLY the virtual
+            // columns referenced by sliceFilterExpr, filter, and enrich only the matched rows!
+            const rawAll:Record<string,unknown>[]=[];
+            let afterId=0;
+            for(;;){
+              const batch=(await session.execute({
+                kind:'select',table:'t_'+table,
+                columns:['id',...physical.map(c=>c.name)],
+                textColumns:['id',...physical.filter(c=>['ref','user'].includes(c.type)).map(c=>c.name)],
+                filters:afterId>0?[{column:'id',operator:'gt',value:afterId}]:undefined,
+                order:[{column:'id'}],
+                limit:1000,
+              })).rows;
+              if(!batch.length)break;
+              rawAll.push(...batch);
+              afterId=Number(batch[batch.length-1].id);
+              if(batch.length<1000||rawAll.length>=10000)break;
+            }
+            const allowedFn=readRule?await systemRowPredicate(session,readRule,physical,context.user,context.access):null;
+            const visibleRaw=allowedFn?rawAll.filter(allowedFn):rawAll;
+            let filterRefs:string[]=[];
+            try{filterRefs=references(sliceFilterExpr);}catch{/* ignore */}
+            const filterVirtuals=neededVirtualColumns(columns,filterRefs);
+            const matchedRows:Record<string,Value>[]=[];
+            for(const raw of visibleRaw){
+              const row:Record<string,Value>={
+                id:Number(raw.id),
+                ...Object.fromEntries(physical.map(c=>[c.name,normalizeValue(c,raw[c.name])])),
+              };
+              for(const vc of filterVirtuals){
+                try{row[vc.name]=normalizeValue(vc,await evaluateAsyncExpression(vc.virtual_expr!,row,reader,evalOpts));}
+                catch{row[vc.name]=null;}
+              }
+              if(asBoolean(await evaluateAsyncExpression(sliceFilterExpr,row,reader,evalOpts))){
+                matchedRows.push(row);
+              }
+            }
+            const remainingVirtuals=columns.filter(c=>c.is_virtual&&c.virtual_expr?.trim()&&!filterVirtuals.some(f=>f.name===c.name));
+            const remainingSet=new Set(remainingVirtuals.map(c=>c.name));
+            const selfLabelCol=labelTextColumn(columns);
+            const selfImageCol=columns.find(c=>c.type==='image'&&c.is_label)?.name??null;
+            const canPageBeforeRemaining=url.searchParams.has('page')
+              &&!q
+              &&!filters.some(f=>remainingSet.has(f.column))
+              &&!remainingSet.has(sortCol);
+            if(canPageBeforeRemaining){
+              let pageCandidates=filters.length?matchedRows.filter(row=>matchesFilters(row,filters,columns)):matchedRows;
+              pageCandidates.sort((a,b)=>{
+                const av=a[sortCol],bv=b[sortCol];
+                if(av==null&&bv==null)return 0;
+                if(av==null)return 1;
+                if(bv==null)return -1;
+                if(typeof av==='number'&&typeof bv==='number')return (av-bv)*sortDir;
+                return String(av).localeCompare(String(bv),'th')*sortDir;
+              });
+              const size=Math.min(100,Math.max(10,Number(url.searchParams.get('page_size')||25)));
+              const total=pageCandidates.length;
+              const pages=Math.max(1,Math.ceil(total/size));
+              const page=Math.max(1,Math.min(pages,Number(url.searchParams.get('page')||1)));
+              const pageSlice=pageCandidates.slice((page-1)*size,page*size);
+              let sliceFields:string[]|null=null;
+              const fieldsRaw=url.searchParams.get('fields');
+              if(fieldsRaw){
+                try{const parsed=JSON.parse(fieldsRaw);if(Array.isArray(parsed)&&parsed.length)sliceFields=parsed.map(String);}catch{/* ignore */}
+              }
+              const targetVirtuals=sliceFields
+                ? neededVirtualColumns(columns,[...sliceFields,...(selfLabelCol?[selfLabelCol]:[]),...(selfImageCol?[selfImageCol]:[])]).filter(vc=>remainingSet.has(vc.name))
+                : remainingVirtuals;
+              for(const row of pageSlice){
+                for(const vc of targetVirtuals){
+                  try{row[vc.name]=normalizeValue(vc,await evaluateAsyncExpression(vc.virtual_expr!,row,reader,evalOpts));}
+                  catch{row[vc.name]=null;}
+                }
+              }
+              const refColsForPage=sliceFields
+                ? columns.filter(c=>sliceFields!.includes(c.name)||c.name===selfLabelCol)
+                : columns;
+              const refLabels=await resolveRefLabelsForRows(session,context,refColsForPage,pageSlice,reader);
+              const pageRows=pageSlice.map(row=>{
+                const enriched:Record<string,unknown>={
+                  ...row,
+                  __version:rowVersion(table,physical,row),
+                  __label:selfLabelCol&&row[selfLabelCol]!=null?String(row[selfLabelCol]):String(row.id),
+                  ...(selfImageCol&&typeof row[selfImageCol]==='string'?{__image:row[selfImageCol]}:{}),
+                };
+                applyRefLabels(enriched,row,refLabels);
+                return enriched;
+              });
+              return {rows:pageRows,total,page,page_size:size,pages};
+            }
+            for(const row of matchedRows){
+              for(const vc of remainingVirtuals){
+                try{row[vc.name]=normalizeValue(vc,await evaluateAsyncExpression(vc.virtual_expr!,row,reader,evalOpts));}
+                catch{row[vc.name]=null;}
+              }
+            }
+            const refLabels=await resolveRefLabelsForRows(session,context,columns,matchedRows,reader);
+            rows=matchedRows.map(row=>{
+              const enriched:Record<string,unknown>={
+                ...row,
+                __version:rowVersion(table,physical,row),
+                __label:selfLabelCol&&row[selfLabelCol]!=null?String(row[selfLabelCol]):String(row.id),
+                ...(selfImageCol&&typeof row[selfImageCol]==='string'?{__image:row[selfImageCol]}:{}),
+              };
+              applyRefLabels(enriched,row,refLabels);
+              return enriched;
+            });
+          }else rows=await loadVisibleRows(session,context,table,columns);
+          if(sliceName&&!(sliceName&&sliceFilterExpr&&singleId===null)){
+            if(!IDENT.test(sliceName))throw new AuthError('ชื่อ Slice ไม่ถูกต้อง',400);
+            const slice=(await session.execute({
+              kind:'select',table:applicationTable(context.application.id,'_slices'),
+              columns:['filter_expr','table_name'],filters:[eq('name',sliceName),eq('table_name',table)],limit:1,
+            })).rows[0];
+            if(!slice)throw new AuthError('ไม่พบ Slice ของตารางนี้ กรุณาเลือก Slice ใหม่',400);
+            if(String(slice.filter_expr||'').trim()){
+              const filtered:Record<string,unknown>[]=[];
+              for(const row of rows){
+                if(asBoolean(await evaluateAsyncExpression(String(slice.filter_expr),row as Record<string,Value>,reader,evalOpts))){
+                  filtered.push(row);
+                }
+              }
+              rows=filtered;
+            }
+          }
+
+          if(filters.length){
+            rows=rows.filter(row=>matchesFilters(row,filters,columns));
+          }
+
+          if(q){
+            rows=rows.filter(row=>Object.values(row).some(v=>v!=null&&String(v).toLowerCase().includes(q)));
+          }
+
+          rows.sort((a,b)=>{
+            const av=a[sortCol],bv=b[sortCol];
+            if(av==null&&bv==null)return 0;
+            if(av==null)return 1;
+            if(bv==null)return -1;
+            if(typeof av==='number'&&typeof bv==='number')return (av-bv)*sortDir;
+            return String(av).localeCompare(String(bv),'th')*sortDir;
+          });
+
+          const total=rows.length;
+          if(url.searchParams.has('page')){
+            const size=Math.max(1,Math.min(200,Number(url.searchParams.get('page_size')||25)));
+            const pages=Math.max(1,Math.ceil(total/size));
+            const page=Math.max(1,Math.min(pages,Number(url.searchParams.get('page')||1)));
+            return {rows:rows.slice((page-1)*size,page*size),total,page,page_size:size,pages};
+          }
+          return singleId!==null||url.searchParams.get('all')==='1'?rows:rows.slice(0,500);
+        });
+        return authJsonResponse(request,data,token);
+      }catch(error){return authFailure(error);}
+    },
+
+    async postData(request:Request,table:string){
+      try{
+        if(!IDENT.test(table))throw new AuthError('ชื่อตารางไม่ถูกต้อง',400);
+        const {token,url,context}=await resolveContext(request,true);
+        if(!tableAccess(context.access,table).create)throw new AuthError('ไม่มีสิทธิ์เพิ่มข้อมูลในตารางนี้',403);
+        const formView=url.searchParams.get('form_view');
+        const created=await database.transaction(async session=>withAuditActor(context.user,'/api/data/'+table,async()=>{
+          const {body,image_urls}=await readDataBody(request,session,context.application.id,context.user.id,table);
+          const {__children:children,...fields}=body;
+          const {columns,values}=await prepareManagedActionInsert(session,context,table,fields);
+          const inserted=await session.execute({kind:'insert',table:'t_'+table,values,returning:['id']});
+          const id=Number(inserted.rows[0]?.id);
+          await saveManagedTableChildren(session,context,table,columns,id,children);
+          const fullRow={id,...values};
+          await recordSystemWorkflowEvent(session,context,table,'create',fullRow);
+          const action=formView?await runFormSavedSystemAction(session,context,table,id,formView):undefined;
+          return {id,row:fullRow,...(Object.keys(image_urls).length?{image_urls}:{}),...(action?{action}:{})};
+        }));
+        return authJsonResponse(request,created,token,201);
+      }catch(error){return authFailure(error);}
+    },
+
+    async putData(request:Request,table:string){
+      try{
+        if(!IDENT.test(table))throw new AuthError('ชื่อตารางไม่ถูกต้อง',400);
+        const {token,url,context}=await resolveContext(request,true);
+        if(!tableAccess(context.access,table).update)throw new AuthError('ไม่มีสิทธิ์แก้ไขข้อมูลในตารางนี้',403);
+        const formView=url.searchParams.get('form_view');
+        const updated=await database.transaction(async session=>withAuditActor(context.user,'/api/data/'+table,async()=>{
+          const {body:parsed,image_urls}=await readDataBody(request,session,context.application.id,context.user.id,table);
+          const {id:bodyId,__version:version,__children:rawChildren,...updates}=parsed;
+          const rawId=url.searchParams.get('id')??bodyId;
+          const id=Number(rawId);
+          if(!Number.isSafeInteger(id)||id<1)throw new AuthError('กรุณาระบุรหัสแถว (id) ที่ต้องการแก้ไข',400);
+          const changes=Object.keys(updates).length>0;
+          let snapshot:Record<string,Value>|undefined;
+          if(version!==undefined||!changes){
+            const {columns}=await systemManagedTableColumns(session,context.application.id,table);
+            const {row:current}=await managedMutationRow(session,context,table,columns,id,'update','update');
+            // /api/data sends a version of the normalized values, including Ref, List and Yes/No.
+            snapshot={id,...Object.fromEntries(columns.filter(column=>!column.is_virtual)
+              .map(column=>[column.name,normalizeValue(column,current[column.name])]))};
+            assertRowVersion(table,columns,snapshot,version);
+            if(!changes)await saveManagedTableChildren(session,context,table,columns,id,rawChildren);
+          }
+          const row=changes?await updateManagedActionRow(session,context,table,id,updates,rawChildren):snapshot;
+          const action=formView?await runFormSavedSystemAction(session,context,table,id,formView):undefined;
+          return {ok:true,id,row,...(Object.keys(image_urls).length?{image_urls}:{}),...(action?{action}:{})};
+        }));
+        return authJsonResponse(request,updated,token);
+      }catch(error){return authFailure(error);}
+    },
+
+    async deleteData(request:Request,table:string){
+      try{
+        if(!IDENT.test(table))throw new AuthError('ชื่อตารางไม่ถูกต้อง',400);
+        const {token,url,context}=await resolveContext(request,true);
+        let rawId:unknown=url.searchParams.get('id');
+        if(rawId===null){
+          try{const b=await request.json() as Record<string,unknown>;rawId=b?.id;}catch{/* ignore */}
+        }
+        const id=Number(rawId);
+        if(!Number.isSafeInteger(id)||id<1)throw new AuthError('กรุณาระบุรหัสแถว (id) ที่ต้องการลบ',400);
+
+        const deleted=await database.transaction(async session=>withAuditActor(context.user,'/api/data/'+table,async()=>{
+          return deleteManagedTableRow(session,context,table,id,{execute:true});
+        }));
+        return authJsonResponse(request,{ok:true,id,deleted},token);
+      }catch(error){return authFailure(error);}
+    },
+
+    async viewData(request:Request,table:string){
+      try{
+        if(!IDENT.test(table))throw new AuthError('ชื่อตารางไม่ถูกต้อง',400);
+        const {token,url,context}=await resolveContext(request,false);
+        if(!tableAccess(context.access,table).read)throw new AuthError('ไม่มีสิทธิ์ดูข้อมูลของตารางนี้',403);
+        const data=await database.transaction(async session=>{
+          const {columns}=await systemManagedTableColumns(session,context.application.id,table);
+          const sliceName=url.searchParams.get('slice');
+          let sliceExpr='';
+          if(sliceName&&IDENT.test(sliceName)){
+            const slice=(await session.execute({
+              kind:'select',table:applicationTable(context.application.id,'_slices'),
+              columns:['filter_expr'],filters:[eq('name',sliceName),eq('table_name',table)],limit:1,
+            })).rows[0];
+            sliceExpr=String(slice?.filter_expr||'').trim();
+          }
+          const startCol=url.searchParams.get('start_column')||'';
+          const endCol=url.searchParams.get('end_column')||'';
+          const extraCols=(url.searchParams.get('columns')||'').split(',').map(s=>s.trim()).filter(s=>IDENT.test(s));
+          const labelCol=labelTextColumn(columns);
+          const imgCol=columns.find(c=>c.type==='image'&&c.is_label)?.name??null;
+          const needed:string[]=[...new Set([...(labelCol?[labelCol]:[]),...(imgCol?[imgCol]:[]),...(startCol?[startCol]:[]),...(endCol?[endCol]:[]),...extraCols])];
+          let sqlSlicePlan:SliceSqlPlan|null=null;
+          if(sliceExpr){
+            const evalOpts=await expressionEvalOptions(session,context,table,columns);
+            sqlSlicePlan=compileSliceToSqlFilters(sliceExpr,columns,{
+              userEmail:evalOpts.userEmail,
+              userId:evalOpts.userId,
+              userRole:evalOpts.userRole,
+              userRoleKey:evalOpts.userRoleKey,
+              now:evalOpts.now,
+            });
+            if(sqlSlicePlan?.mode==='none')return {rows:[],total:0};
+            if(!sqlSlicePlan){
+              try{needed.push(...references(sliceExpr));}catch{/* ignore */}
+            }
+          }
+          const physical=columns.filter(c=>!c.is_virtual);
+          const readRule=context.access.owner||context.access.builder?'':context.access.rowRules?.[table+':read'];
+          const allowedFn=readRule?await systemRowPredicate(session,readRule,physical,context.user,context.access):null;
+          const baseFilters:DatabaseFilter[]=sqlSlicePlan?.mode==='filters'?[...sqlSlicePlan.filters]:[];
+          const virtualsToRun=neededVirtualColumns(columns,needed);
+          const neededPhysSet=extraCols.length&&!readRule
+            ? new Set<string>([...needed,...virtualsToRun.flatMap(vc=>{try{return references(vc.virtual_expr||'');}catch{return [];}})])
+            : null;
+          const selectCols=neededPhysSet
+            ? physical.filter(c=>neededPhysSet.has(c.name))
+            : physical;
+          const rawAll:Record<string,unknown>[]=[];
+          const MAX_VIEW_ROWS=100000;
+          let afterId=0;
+          for(;;){
+            const batch=(await session.execute({
+              kind:'select',table:'t_'+table,
+              columns:['id',...selectCols.map(c=>c.name)],
+              textColumns:['id',...selectCols.filter(c=>['ref','user'].includes(c.type)).map(c=>c.name)],
+              filters:[...baseFilters,...(afterId>0?[{column:'id',operator:'gt' as const,value:afterId}]:[])],
+              order:[{column:'id'}],
+              limit:1000,
+            })).rows;
+            if(!batch.length)break;
+            rawAll.push(...batch);
+            afterId=Number(batch[batch.length-1].id);
+            if(batch.length<1000||rawAll.length>=MAX_VIEW_ROWS)break;
+          }
+          const visibleRaw=allowedFn?rawAll.filter(allowedFn):rawAll;
+          const reader=virtualsToRun.length||(sliceExpr&&!sqlSlicePlan)?systemExpressionReader(session,context):null;
+          const evalOpts=virtualsToRun.length||(sliceExpr&&!sqlSlicePlan)?await expressionEvalOptions(session,context,table,columns):null;
+          const evaluated:Record<string,Value>[]=[];
+          for(const raw of visibleRaw){
+            const row:Record<string,Value>={
+              id:Number(raw.id),
+              ...Object.fromEntries(selectCols.map(c=>[c.name,normalizeValue(c,raw[c.name])])),
+            };
+            if(virtualsToRun.length&&reader&&evalOpts){
+              for(const vc of virtualsToRun){
+                try{row[vc.name]=normalizeValue(vc,await evaluateAsyncExpression(vc.virtual_expr!,row,reader,evalOpts));}
+                catch{row[vc.name]=null;}
+              }
+            }
+            if(sliceExpr&&!sqlSlicePlan&&reader&&evalOpts){
+              try{
+                if(!asBoolean(await evaluateAsyncExpression(sliceExpr,row,reader,evalOpts)))continue;
+              }catch{continue;}
+            }
+            evaluated.push(row);
+          }
+          const refColsNeeded=extraCols.length
+            ? columns.filter(c=>needed.includes(c.name))
+            : columns;
+          const refLabels=await resolveRefLabelsForRows(session,context,refColsNeeded,evaluated,reader??systemExpressionReader(session,context));
+          let rows:Record<string,unknown>[]=evaluated.map(row=>{
+            const enriched:Record<string,unknown>={
+              ...row,
+              __label:labelCol&&row[labelCol]!=null?String(row[labelCol]):String(row.id),
+              ...(imgCol&&typeof row[imgCol]==='string'?{__image:row[imgCol]}:{}),
+            };
+            applyRefLabels(enriched,row,refLabels);
+            return enriched;
+          });
+          const from=url.searchParams.get('from')||'';
+          const to=url.searchParams.get('to')||'';
+          if(startCol&&from&&to){
+            rows=rows.filter(r=>{
+              const e=eventDays(r as {id:number;[key:string]:unknown},{calendar_start:startCol,calendar_end:endCol});
+              return !!e&&e.start<to&&e.end>=from;
+            });
+          }
+          return {rows,total:rows.length};
+        });
+        return authJsonResponse(request,data,token);
+      }catch(error){return authFailure(error);}
+    },
+
+    async refOptions(request:Request,table:string){
+      try{
+        if(!IDENT.test(table))throw new AuthError('ชื่อตารางไม่ถูกต้อง',400);
+        const {token,context}=await resolveContext(request,true);
+        if(!tableAccess(context.access,table).read)throw new AuthError('ไม่มีสิทธิ์ดูข้อมูลของตารางนี้',403);
+        let body:Record<string,unknown>={};
+        try{
+          const parsed=await request.json();
+          if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))body=parsed as Record<string,unknown>;
+        }catch{/* empty body allowed */}
+        const q=typeof body.query==='string'?body.query.trim().toLowerCase():(typeof body.q==='string'?body.q.trim().toLowerCase():'');
+        const limit=Math.max(1,Math.min(100,Number(body.limit??30)));
+        const cursor=Math.max(0,Number(body.cursor??body.offset??0));
+        const selectedIds=Array.isArray(body.selectedIds)?new Set(body.selectedIds.map(v=>String(v))):new Set<string>();
+        const selectedOnly=Boolean(body.selectedOnly);
+        const allowedSet=Array.isArray(body.allowedIds)?new Set(body.allowedIds.map(v=>String(v))):null;
+
+        const data=await database.transaction(async session=>{
+          const {columns}=await systemManagedTableColumns(session,context.application.id,table);
+          const labelCol=labelTextColumn(columns);
+          const imageCol=columns.find(c=>c.type==='image'&&c.is_label)?.name??null;
+          const labelVirtualNeeds=[...(labelCol?[labelCol]:[]),...(imageCol?[imageCol]:[])];
+          const allRows:Record<string,unknown>[]=[];
+          if(!selectedOnly){
+            const maxScan=q?5000:1000;
+            let beforeId:number|undefined;
+            while(allRows.length<maxScan){
+              const batch=await loadVisibleRows(session,context,table,columns,Math.min(1000,maxScan-allRows.length),{
+                ...(beforeId!==undefined?{filters:[{column:'id',operator:'lt',value:beforeId}]}:{}),
+                onlyVirtuals:labelVirtualNeeds,
+                skipRefLabels:true,
+              });
+              if(!batch.length)break;
+              allRows.push(...batch);
+              if(batch.length<1000)break;
+              beforeId=Number(batch[batch.length-1].id);
+              if(!Number.isSafeInteger(beforeId)||beforeId<=1)break;
+            }
+          }
+          const mapped=allRows.map(row=>({
+            id:Number(row.id),
+            label:String(labelCol&&row[labelCol]!=null?row[labelCol]:row.id),
+            __label:String(labelCol&&row[labelCol]!=null?row[labelCol]:row.id),
+            __image:imageCol&&typeof row[imageCol]==='string'?String(row[imageCol]):null,
+          }));
+          const mappedById=new Map(mapped.map(item=>[String(item.id),item]));
+          const missingSelectedIds=[...selectedIds].filter(id=>!mappedById.has(id)&&Number.isSafeInteger(Number(id))&&Number(id)>0).map(Number);
+          if(missingSelectedIds.length){
+            const fetchedRows=await loadVisibleRows(session,context,table,columns,200,{
+              filters:[{column:'id',operator:'in',values:missingSelectedIds.slice(0,200)}],
+              onlyVirtuals:labelVirtualNeeds,
+              skipRefLabels:true,
+            });
+            for(const r of fetchedRows){
+              const lbl=String(labelCol&&r[labelCol]!=null?r[labelCol]:r.id);
+              mappedById.set(String(r.id),{id:Number(r.id),label:lbl,__label:lbl,__image:imageCol&&typeof r[imageCol]==='string'?String(r[imageCol]):null});
+            }
+          }
+          const selected=selectedIds.size?[...selectedIds].map(id=>mappedById.get(id)).filter((item):item is NonNullable<typeof item>=>Boolean(item)):[];
+          if(selectedOnly){
+            return {rows:[],selected,nextCursor:null,items:[],total:0,has_more:false};
+          }
+          const filtered=mapped.filter(item=>{
+            if(allowedSet&&!allowedSet.has(String(item.id)))return false;
+            return !q||item.__label.toLowerCase().includes(q)||String(item.id)===q;
+          });
+          const pageRows=filtered.slice(cursor,cursor+limit);
+          const hasMore=cursor+limit<filtered.length;
+          return {
+            rows:pageRows,
+            selected,
+            nextCursor:hasMore?cursor+limit:null,
+            items:pageRows,
+            total:filtered.length,
+            has_more:hasMore,
+          };
+        });
+        return authJsonResponse(request,data,token);
+      }catch(error){return authFailure(error);}
+    },
+
+    async listOptions(request:Request,table:string,keys?:unknown){
+      try{
+        if(!IDENT.test(table))throw new AuthError('ชื่อตารางไม่ถูกต้อง',400);
+        const {token,url,context}=await resolveContext(request,keys!==undefined);
+        if(!tableAccess(context.access,table).read)throw new AuthError('ไม่มีสิทธิ์ดูข้อมูลของตารางนี้',403);
+        const mode=url.searchParams.get('mode');
+        const owner=url.searchParams.get('owner');
+        const column=url.searchParams.get('column');
+        const ownerId=url.searchParams.get('id');
+        const q=(url.searchParams.get('q')||'').trim().toLowerCase();
+        const limitParam=url.searchParams.get('limit');
+        const rawLimit=limitParam!==null?Number(limitParam):(mode==='related'||mode==='list'?5:30);
+        const limit=rawLimit===0?0:Math.max(1,Math.min(100,Number.isFinite(rawLimit)?rawLimit:30));
+        const pageParam=Math.max(1,Number(url.searchParams.get('page')||1));
+        const offsetParam=url.searchParams.has('offset')?Math.max(0,Number(url.searchParams.get('offset')||0)):(limit?((pageParam-1)*limit):0);
+
+        const data=await database.transaction(async session=>{
+          const {columns}=await systemManagedTableColumns(session,context.application.id,table);
+          const labelCol=labelTextColumn(columns);
+          const imageCol=columns.find(c=>c.type==='image'&&c.is_label)?.name??null;
+          const keyCol=columns.find(c=>c.is_key&&!c.is_virtual)?.name??'id';
+          const viewName=url.searchParams.get('view');
+          let inlineViewCols:Column[]|undefined;
+          const rights=tableAccess(context.access,table);
+          let actionNames:string[]=[];
+          if(viewName&&IDENT.test(viewName)){
+            const vRow=(await session.execute({
+              kind:'select',table:applicationTable(context.application.id,'_views'),
+              columns:['name','columns_json'],filters:[eq('name',viewName)],limit:1,
+            })).rows[0];
+            const viewColList=vRow?(JSON.parse(String(vRow.columns_json||'[]')) as string[]):[];
+            inlineViewCols=visibleColumns(columns,viewColList);
+            const actRows=(await session.execute({
+              kind:'select',table:applicationTable(context.application.id,'_actions'),
+              columns:['name'],filters:[eq('table_name',table)],limit:100,
+            })).rows;
+            actionNames=actRows.map(a=>String(a.name));
+          }
+          const neededListVirtuals=[
+            ...(labelCol?[labelCol]:[]),
+            ...(imageCol?[imageCol]:[]),
+            ...(inlineViewCols?inlineViewCols.map(c=>c.name):[]),
+          ];
+          let visible:Record<string,unknown>[]=[];
+          if(mode==='related'&&owner&&column&&ownerId&&IDENT.test(owner)&&IDENT.test(column)){
+            const targetId=Number(ownerId);
+            if(Number.isSafeInteger(targetId)&&targetId>0){
+              const linkCol=columns.find(c=>c.name===column);
+              if(linkCol?.is_virtual){
+                const loaded=await loadVisibleRows(session,context,table,columns,1000,{
+                  onlyVirtuals:[...neededListVirtuals,column],
+                });
+                visible=loaded.filter(r=>Number(r[column])===targetId);
+              }else{
+                visible=await loadVisibleRows(session,context,table,columns,1000,{
+                  filters:[{column,operator:'eq',value:targetId}],
+                  onlyVirtuals:neededListVirtuals,
+                });
+              }
+            }
+          }else if(mode==='list'&&owner&&column&&ownerId&&IDENT.test(owner)&&IDENT.test(column)){
+            if(!tableAccess(context.access,owner).read)throw new AuthError('ไม่มีสิทธิ์ดูตารางต้นทาง',403);
+            const {columns:ownerCols}=await systemManagedTableColumns(session,context.application.id,owner);
+            const ownerRow=await loadNormalizedRow(session,owner,ownerCols,Number(ownerId));
+            const rawList=ownerRow?.[column];
+            const idList=Array.isArray(rawList)?rawList.map(Number).filter(n=>Number.isSafeInteger(n)&&n>0):[];
+            if(idList.length){
+              visible=await loadVisibleRows(session,context,table,columns,1000,{
+                filters:[{column:'id',operator:'in',values:idList.slice(0,500)}],
+                onlyVirtuals:neededListVirtuals,
+              });
+            }
+          }else{
+            visible=await loadVisibleRows(session,context,table,columns,1000,{onlyVirtuals:neededListVirtuals});
+          }
+
+          const keySet=Array.isArray(keys)?new Set(keys.map(k=>String(k))):null;
+          const mapped=visible
+            .map(row=>({
+              id:Number(row.id),
+              key:String(row[keyCol]??row.id),
+              business_key:keyCol!=='id'?String(row[keyCol]??''):null,
+              label:String(labelCol&&row[labelCol]!=null?row[labelCol]:row.id),
+              image:imageCol&&typeof row[imageCol]==='string'?String(row[imageCol]):null,
+              values:row,
+              ...(inlineViewCols?{permissions:{update:rights.update,delete:rights.delete},allowedActions:actionNames}:{}),
+            }))
+            .filter(item=>keySet?keySet.has(String(item.key))||keySet.has(String(item.id)):(!q||item.label.toLowerCase().includes(q)||String(item.key).toLowerCase().includes(q)));
+
+          const total=mapped.length;
+          const pages=limit?Math.max(1,Math.ceil(total/limit)):1;
+          const page=Math.min(pageParam,pages);
+          const sliced=limit?mapped.slice(offsetParam,offsetParam+limit):mapped;
+          return {
+            rows:sliced,
+            items:sliced,
+            total,
+            page,
+            pages,
+            limit,
+            has_more:limit>0&&offsetParam+limit<total,
+            ...(mode==='related'?{can_add:rights.create}:{}),
+            ...(inlineViewCols?{columns:inlineViewCols,source_columns:columns}:{}),
+          };
+        });
+        return authJsonResponse(request,data,token);
+      }catch(error){return authFailure(error);}
+    },
+
+    async expressionData(request:Request){
+      try{
+        const isPost=request.method==='POST';
+        const {token,url,context}=await resolveContext(request,isPost);
+        if(!isPost){
+          const table=url.searchParams.get('table');
+          const singleSource=url.searchParams.get('source');
+          const extraParam=url.searchParams.get('extra_sources');
+          const parentIdsParam=url.searchParams.get('related_parent_ids');
+          const refScopeIdsParam=url.searchParams.get('ref_scope_ids');
+          const onlyTablesParam=url.searchParams.get('only_tables');
+          let refScopeIds:Record<string,number>={};
+          if(refScopeIdsParam){
+            try{
+              const parsed=JSON.parse(refScopeIdsParam);
+              if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed)){
+                for(const [k,v] of Object.entries(parsed)){
+                  const n=Number(v);
+                  if(IDENT.test(k)&&Number.isSafeInteger(n)&&n>0)refScopeIds[k]=n;
+                }
+              }
+            }catch{/* ignore */}
+          }
+          let onlyTables:Set<string>|undefined;
+          if(onlyTablesParam){
+            try{
+              const parsed=JSON.parse(onlyTablesParam);
+              if(Array.isArray(parsed)&&parsed.length){
+                onlyTables=new Set(parsed.filter((s):s is string=>typeof s==='string'&&IDENT.test(s)));
+              }
+            }catch{/* ignore */}
+          }
+          let extraSources:string[]=[];
+          if(extraParam){
+            try{
+              const parsed=JSON.parse(extraParam);
+              if(Array.isArray(parsed))extraSources=parsed.filter((s):s is string=>typeof s==='string'&&!!s.trim());
+            }catch{/* ignore */}
+          }
+          let parentIds:number[]|undefined;
+          if(parentIdsParam!==null){
+            try{
+              const parsed=JSON.parse(parentIdsParam);
+              if(Array.isArray(parsed)){
+                parentIds=parsed.map(Number).filter(id=>Number.isSafeInteger(id)&&id>0);
+              }
+            }catch{/* ignore */}
+          }
+          const data=await database.transaction(async session=>{
+            const snapshot:Record<string,ExpressionTable>=Object.create(null);
+            const reader=systemExpressionReader(session,context);
+            const sources:string[]=[];
+            let ownerColumns:Column[]=[];
+            if(singleSource!==null){
+              if(singleSource.trim())sources.push(singleSource);
+            }
+            if(table&&IDENT.test(table)&&tableAccess(context.access,table).read){
+              const {definition,columns}=await systemManagedTableColumns(session,context.application.id,table);
+              ownerColumns=columns;
+              const isDisplay=url.searchParams.get('display')==='1';
+              const fieldsParam=url.searchParams.get('fields');
+              let projectedFields:Set<string>|undefined;
+              if(fieldsParam){
+                try{
+                  const parsed=JSON.parse(fieldsParam);
+                  if(Array.isArray(parsed))projectedFields=new Set(parsed.filter((f):f is string=>typeof f==='string'));
+                }catch{/* ignore */}
+              }
+              if(singleSource===null){
+                const targetCols=projectedFields?columns.filter(c=>projectedFields!.has(c.name)):columns;
+                for(const col of targetCols){
+                  if(isDisplay&&projectedFields){
+                    if(['enum','enumlist'].includes(col.type)&&col.valid_if?.trim())sources.push(col.valid_if);
+                  }else{
+                    for(const field of FORMULA_FIELDS){
+                      const expr=col[field];
+                      if(typeof expr==='string'&&expr.trim())sources.push(expr);
+                    }
+                  }
+                }
+                if(!isDisplay&&typeof definition.create_if==='string'&&definition.create_if.trim())sources.push(definition.create_if);
+                if(!projectedFields){
+                  const childCols=(await session.execute({
+                    kind:'select',table:'_columns',
+                    columns:['table_name','name','part_add_if','part_show_if','part_valid_if'],
+                    filters:[eq('ref_table',table)],limit:200,
+                  })).rows;
+                  for(const c of childCols){
+                    for(const f of ['part_add_if','part_show_if','part_valid_if'] as const){
+                      const expr=c[f];
+                      if(typeof expr==='string'&&expr.trim())sources.push(expr);
+                    }
+                  }
+                }
+                const actions=(await session.execute({
+                  kind:'select',table:applicationTable(context.application.id,'_actions'),
+                  columns:['condition_expr','values_json'],filters:[eq('table_name',table)],limit:200,
+                })).rows;
+                for(const a of actions){
+                  if(typeof a.condition_expr==='string'&&a.condition_expr.trim())sources.push(a.condition_expr);
+                  if(!projectedFields&&typeof a.values_json==='string'&&a.values_json.trim()){
+                    try{
+                      const vals=JSON.parse(a.values_json);
+                      if(vals&&typeof vals==='object'){
+                        for(const v of Object.values(vals))if(typeof v==='string'&&v.trim())sources.push(v);
+                      }
+                    }catch{/* ignore */}
+                  }
+                }
+                const slices=(await session.execute({
+                  kind:'select',table:applicationTable(context.application.id,'_slices'),
+                  columns:['filter_expr'],filters:[eq('table_name',table)],limit:200,
+                })).rows;
+                for(const s of slices){
+                  if(typeof s.filter_expr==='string'&&s.filter_expr.trim())sources.push(s.filter_expr);
+                }
+              }
+            }
+            sources.push(...extraSources);
+
+            const neededTables=new Map<string,Set<string>>();
+            const addNeed=(tbl:string,col?:string)=>{
+              if(!IDENT.test(tbl)||!tableAccess(context.access,tbl).read)return;
+              let set=neededTables.get(tbl);
+              if(!set){set=new Set<string>();neededTables.set(tbl,set);}
+              if(col&&col!=='id')set.add(col);
+            };
+            const relatedTables=new Map<string,{refColumn?:string;columns:Set<string>}>();
+
+            const visitedExprs=new Set<string>();
+            const queue:{source:string;cols:Column[];isOwner:boolean}[]=sources.map(s=>({source:s,cols:ownerColumns,isOwner:true}));
+            const schemaCache=new Map<string,Column[]>();
+            if(table&&ownerColumns.length)schemaCache.set(table,ownerColumns);
+            const getCols=async(tbl:string)=>{
+              let cached=schemaCache.get(tbl);
+              if(!cached){
+                try{cached=(await systemManagedTableColumns(session,context.application.id,tbl)).columns;}
+                catch{cached=[];}
+                schemaCache.set(tbl,cached);
+              }
+              return cached;
+            };
+
+            while(queue.length){
+              const {source,cols,isOwner}=queue.shift()!;
+              const trimmed=source.trim();
+              if(!trimmed||visitedExprs.has(trimmed))continue;
+              visitedExprs.add(trimmed);
+              let tRefs:ReturnType<typeof tableReferences>=[];
+              let dRefs:ReturnType<typeof directTableReferences>=[];
+              let rRefs:ReturnType<typeof relatedReferences>=[];
+              let pRefs:ReturnType<typeof referencePaths>=[];
+              let sPlans:ReturnType<typeof parentSelectReferences>=[];
+              let uRefs:ReturnType<typeof unboundedTableReferences>=[];
+              try{tRefs=tableReferences(trimmed,false);}catch{/* ignore */}
+              try{dRefs=directTableReferences(trimmed);}catch{/* ignore */}
+              try{rRefs=relatedReferences(trimmed);}catch{/* ignore */}
+              try{pRefs=referencePaths(trimmed);}catch{/* ignore */}
+              try{sPlans=parentSelectReferences(trimmed);}catch{/* ignore */}
+              try{uRefs=unboundedTableReferences(trimmed);}catch{/* ignore */}
+
+              const directSet=new Set(dRefs.map(r=>r.table));
+              const unboundedSet=new Set(uRefs.map(r=>r.table));
+              const scopedTables=new Set<string>();
+              if(isOwner&&table&&parentIds!==undefined){
+                for(const rel of rRefs){
+                  if(!IDENT.test(rel.table)||!tableAccess(context.access,rel.table).read)continue;
+                  let entry=relatedTables.get(rel.table);
+                  if(!entry){entry={refColumn:rel.refColumn,columns:new Set()};relatedTables.set(rel.table,entry);}
+                  if(rel.column&&rel.column!=='id')entry.columns.add(rel.column);
+                  if(!directSet.has(rel.table))scopedTables.add(rel.table);
+                }
+                for(const plan of sPlans){
+                  if(plan.ownerTable||unboundedSet.has(plan.table))continue;
+                  if(!IDENT.test(plan.table)||!tableAccess(context.access,plan.table).read)continue;
+                  const refCol=plan.refColumns[0];
+                  if(!refCol)continue;
+                  let entry=relatedTables.get(plan.table);
+                  if(!entry){entry={refColumn:refCol,columns:new Set()};relatedTables.set(plan.table,entry);}
+                  if(plan.column&&plan.column!=='id')entry.columns.add(plan.column);
+                  scopedTables.add(plan.table);
+                }
+              }
+
+              for(const ref of tRefs){
+                if(scopedTables.has(ref.table)){
+                  const entry=relatedTables.get(ref.table);
+                  if(entry&&ref.column&&ref.column!=='id')entry.columns.add(ref.column);
+                }else{
+                  addNeed(ref.table,ref.column);
+                }
+              }
+              for(const rel of rRefs){
+                if(!IDENT.test(rel.table)||!tableAccess(context.access,rel.table).read)continue;
+                if(!(isOwner&&table&&parentIds!==undefined)){
+                  addNeed(rel.table,rel.column);
+                }
+              }
+              for(const p of pRefs){
+                const targetCols=p.table?await getCols(p.table):cols;
+                const refCol=targetCols.find(c=>c.name===p.column);
+                if(refCol?.type==='ref'&&refCol.ref_table){
+                  addNeed(refCol.ref_table,p.property);
+                }
+              }
+            }
+
+            // Load related / parent-scoped SELECT tables with parentIds scope first
+            for(const [relTbl,info] of relatedTables){
+              if(neededTables.has(relTbl))continue;
+              try{
+                const tblCols=await getCols(relTbl);
+                const data=await systemExpressionReader(session,context).related!(relTbl,[...info.columns][0]||'id',{
+                  ownerTable:table!,
+                  parentIds:parentIds??[],
+                  refColumn:info.refColumn,
+                  columns:[...info.columns],
+                });
+                const imgCol=labelImageColumn(tblCols);
+                const labelImages=imgCol?Object.fromEntries(data.rows.filter(r=>r[data.key]!=null&&typeof r[imgCol]==='string'&&r[imgCol]).map(r=>[String(r[data.key]),String(r[imgCol])])):{};
+                snapshot[relTbl]={...data,labelImages};
+              }catch{/* ignore */}
+            }
+
+            // Load direct / referenced tables (and queue their virtual column dependencies)
+            const loadedTables=new Set<string>();
+            for(let pass=0;pass<3;pass++){
+              const pending=[...neededTables.entries()].filter(([t])=>!loadedTables.has(t)&&(!onlyTables||onlyTables.has(t)));
+              if(!pending.length)break;
+              for(const [tbl,colSet] of pending){
+                loadedTables.add(tbl);
+                try{
+                  const tblCols=await getCols(tbl);
+                  const reqCols=colSet.size?[...colSet]:undefined;
+                  const scopedId=refScopeIds[tbl];
+                  let data:ExpressionTable;
+                  if(scopedId){
+                    data=await systemExpressionReader(session,context).readRow(tbl,scopedId,reqCols);
+                  }else{
+                    try{
+                      data=await systemExpressionReader(session,context).table(tbl,reqCols);
+                    }catch{
+                      // Fallback when a heavy virtual column across 1,000+ rows exceeds the batch budget:
+                      // load physical columns cleanly and compute requested virtuals for the latest 25 rows.
+                      const physSet=new Set(tblCols.filter(c=>!c.is_virtual).map(c=>c.name));
+                      const physReq=reqCols?reqCols.filter(c=>c==='id'||physSet.has(c)):[];
+                      data=await systemExpressionReader(session,context).table(tbl,physReq.length?physReq:['id']);
+                      const missingVirtuals=tblCols.filter(c=>c.is_virtual&&c.virtual_expr?.trim()&&(!reqCols||reqCols.includes(c.name)));
+                      if(missingVirtuals.length){
+                        const evalOpts=await expressionEvalOptions(session,context,tbl,tblCols);
+                        const recentStart=Math.max(0,data.rows.length-25);
+                        for(let i=0;i<data.rows.length;i++){
+                          const r=data.rows[i];
+                          if(i<recentStart){
+                            for(const vc of missingVirtuals)r[vc.name]=['list','enumlist'].includes(vc.type)?[]:null;
+                          }else{
+                            const rowReader=systemExpressionReader(session,context);
+                            for(const vc of missingVirtuals){
+                              try{r[vc.name]=normalizeValue(vc,await evaluateAsyncExpression(vc.virtual_expr!,r,rowReader,evalOpts));}
+                              catch{r[vc.name]=['list','enumlist'].includes(vc.type)?[]:null;}
+                            }
+                          }
+                        }
+                        data={...data,columns:[...new Set([...data.columns,...missingVirtuals.map(c=>c.name)])]};
+                      }
+                    }
+                  }
+                  const imgCol=labelImageColumn(tblCols);
+                  const labelImages=imgCol?Object.fromEntries(data.rows.filter(r=>r[data.key]!=null&&typeof r[imgCol]==='string'&&r[imgCol]).map(r=>[String(r[data.key]),String(r[imgCol])])):{};
+                  snapshot[tbl]={...data,labelImages,refs:refTablesOf(tblCols),relatedRefs:refTablesOf(tblCols)};
+                  for(const c of tblCols){
+                    if(c.is_virtual&&c.virtual_expr?.trim()&&data.columns.includes(c.name)){
+                      try{
+                        for(const tr of tableReferences(c.virtual_expr,false))addNeed(tr.table,tr.column);
+                        for(const pr of referencePaths(c.virtual_expr)){
+                          const rc=tblCols.find(x=>x.name===pr.column);
+                          if(rc?.type==='ref'&&rc.ref_table)addNeed(rc.ref_table,pr.property);
+                        }
+                      }catch{/* ignore */}
+                    }
+                  }
+                }catch{/* ignore tables exceeding 10k safety cap or inaccessible */}
+              }
+            }
+
+            return snapshot;
+          });
+          return authJsonResponse(request,data,token);
+        }
+
+        const parsed:unknown=await request.json();
+        if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new AuthError('ข้อมูลทดสอบสูตรไม่ถูกต้อง',400);
+        const body=parsed as Record<string,unknown>;
+        const source=typeof body.source==='string'?body.source:'';
+        const rawColumns=Array.isArray(body.columns)?body.columns as Record<string,unknown>[]:[];
+        const table=typeof body.table==='string'&&body.table.trim()?body.table.trim():undefined;
+        const rowId=body.rowId!=null&&body.rowId!==''?Number(body.rowId):undefined;
+        const profile=body.profile===true;
+        const sampleFields=Array.isArray(body.sampleFields)?body.sampleFields.filter((f):f is string=>typeof f==='string'&&f.length<=100):undefined;
+        const sampleRefs=body.sampleRefs&&typeof body.sampleRefs==='object'&&!Array.isArray(body.sampleRefs)?body.sampleRefs as Record<string,unknown>:undefined;
+        if(rawColumns.length>200)throw new AuthError('ข้อมูลทดสอบสูตรไม่ถูกต้อง',400);
+        if(rowId!==undefined&&(!Number.isSafeInteger(rowId)||rowId<1))throw new AuthError('รหัสแถวที่ใช้ทดสอบต้องเป็นจำนวนเต็มบวก',400);
+
+        const started=performance.now();
+        const metrics=readMetrics();
+        const snapshot=await database.transaction(async session=>{
+          const out:Record<string,ExpressionTable>=Object.create(null);
+          let ownerColumns:Column[]=[];
+          if(table){
+            if(!IDENT.test(table))throw new AuthError('ไม่พบตารางที่ใช้ทดสอบสูตร',404);
+            if(!tableAccess(context.access,table).read)throw new AuthError('ไม่มีสิทธิ์เข้าถึงตารางนี้',403);
+            ({columns:ownerColumns}=await systemManagedTableColumns(session,context.application.id,table));
+            if(rowId!==undefined){
+              const loaded=await loadNormalizedRow(session,table,ownerColumns,rowId);
+              if(!loaded)throw new AuthError('ไม่พบแถวที่ใช้ทดสอบ หรือไม่มีสิทธิ์อ่าน',403);
+            }
+          }
+          const safeCols:Column[]=rawColumns.length
+            ?rawColumns.map(c=>({
+              ...(ownerColumns.find(o=>o.name===String(c.name||''))||{}),
+              name:String(c.name||''),
+              label:String(c.label||c.name||''),
+              type:String(c.type||'text') as Column['type'],
+              ref_table:typeof c.ref_table==='string'&&c.ref_table?c.ref_table:null,
+            } as Column))
+            :ownerColumns;
+          const refScopeIds:Record<string,number>={};
+          if(sampleRefs){
+            for(const [colName,val] of Object.entries(sampleRefs)){
+              const n=Number(val);
+              if(!Number.isSafeInteger(n)||n<1)continue;
+              const colDef=safeCols.find(c=>c.name===colName&&c.type==='ref'&&c.ref_table);
+              if(colDef?.ref_table)refScopeIds[colDef.ref_table]=n;
+            }
+          }
+          const dependencies=formulaInputColumns(source,ownerColumns,[],sampleFields?new Set<string>(sampleFields):undefined)
+            .map(c=>c.is_virtual?c.virtual_expr:sampleFields?.includes(c.name)?undefined:c.default_expr)
+            .filter((s):s is string=>typeof s==='string'&&!!s.trim());
+          const sources=[source,...dependencies].filter(s=>s.trim());
+
+          const neededTables=new Map<string,Set<string>>();
+          const addNeed=(tbl:string,col?:string)=>{
+            if(!IDENT.test(tbl)||!tableAccess(context.access,tbl).read)return;
+            let set=neededTables.get(tbl);
+            if(!set){set=new Set<string>();neededTables.set(tbl,set);}
+            if(col&&col!=='id')set.add(col);
+          };
+          const relatedTables=new Map<string,{refColumn?:string;columns:Set<string>}>();
+          const visitedExprs=new Set<string>();
+          const queue:{source:string;cols:Column[];isOwner:boolean}[]=sources.map(s=>({source:s,cols:safeCols,isOwner:true}));
+          const schemaCache=new Map<string,Column[]>();
+          if(table&&ownerColumns.length)schemaCache.set(table,ownerColumns);
+          const getCols=async(tbl:string)=>{
+            let cached=schemaCache.get(tbl);
+            if(!cached){
+              try{cached=(await systemManagedTableColumns(session,context.application.id,tbl)).columns;}
+              catch{cached=[];}
+              schemaCache.set(tbl,cached);
+            }
+            return cached;
+          };
+
+          while(queue.length){
+            const {source:expr,cols,isOwner}=queue.shift()!;
+            const trimmed=expr.trim();
+            if(!trimmed||visitedExprs.has(trimmed))continue;
+            visitedExprs.add(trimmed);
+            let tRefs:ReturnType<typeof tableReferences>=[];
+            let dRefs:ReturnType<typeof directTableReferences>=[];
+            let rRefs:ReturnType<typeof relatedReferences>=[];
+            let pRefs:ReturnType<typeof referencePaths>=[];
+            let sPlans:ReturnType<typeof parentSelectReferences>=[];
+            let uRefs:ReturnType<typeof unboundedTableReferences>=[];
+            try{tRefs=tableReferences(trimmed,false);}catch{/* ignore */}
+            try{dRefs=directTableReferences(trimmed);}catch{/* ignore */}
+            try{rRefs=relatedReferences(trimmed);}catch{/* ignore */}
+            try{pRefs=referencePaths(trimmed);}catch{/* ignore */}
+            try{sPlans=parentSelectReferences(trimmed);}catch{/* ignore */}
+            try{uRefs=unboundedTableReferences(trimmed);}catch{/* ignore */}
+
+            const directSet=new Set(dRefs.map(r=>r.table));
+            const unboundedSet=new Set(uRefs.map(r=>r.table));
+            const scopedTables=new Set<string>();
+            if(isOwner&&table&&rowId!==undefined){
+              for(const rel of rRefs){
+                if(!IDENT.test(rel.table)||!tableAccess(context.access,rel.table).read)continue;
+                let entry=relatedTables.get(rel.table);
+                if(!entry){entry={refColumn:rel.refColumn,columns:new Set()};relatedTables.set(rel.table,entry);}
+                if(rel.column&&rel.column!=='id')entry.columns.add(rel.column);
+                if(!directSet.has(rel.table))scopedTables.add(rel.table);
+              }
+              for(const plan of sPlans){
+                if(plan.ownerTable||unboundedSet.has(plan.table))continue;
+                if(!IDENT.test(plan.table)||!tableAccess(context.access,plan.table).read)continue;
+                const refCol=plan.refColumns[0];
+                if(!refCol)continue;
+                let entry=relatedTables.get(plan.table);
+                if(!entry){entry={refColumn:refCol,columns:new Set()};relatedTables.set(plan.table,entry);}
+                if(plan.column&&plan.column!=='id')entry.columns.add(plan.column);
+                scopedTables.add(plan.table);
+              }
+            }
+            for(const ref of tRefs){
+              if(scopedTables.has(ref.table)){
+                const entry=relatedTables.get(ref.table);
+                if(entry&&ref.column&&ref.column!=='id')entry.columns.add(ref.column);
+              }else{
+                addNeed(ref.table,ref.column);
+              }
+            }
+            for(const rel of rRefs){
+              if(!IDENT.test(rel.table)||!tableAccess(context.access,rel.table).read)continue;
+              if(!(isOwner&&table&&rowId!==undefined))addNeed(rel.table,rel.column);
+            }
+            for(const p of pRefs){
+              const targetCols=p.table?await getCols(p.table):cols;
+              const refCol=targetCols.find(c=>c.name===p.column);
+              if(refCol?.type==='ref'&&refCol.ref_table)addNeed(refCol.ref_table,p.property);
+            }
+          }
+
+          const recordLoad=(tbl:string,rowsCount:number)=>{
+            metrics.dataLoads++;
+            metrics.rowsLoaded+=rowsCount;
+            metrics.rowsByTable[tbl]=(metrics.rowsByTable[tbl]||0)+rowsCount;
+          };
+
+          for(const [relTbl,info] of relatedTables){
+            if(neededTables.has(relTbl))continue;
+            try{
+              const tblCols=await getCols(relTbl);
+              const data=await systemExpressionReader(session,context).related!(relTbl,[...info.columns][0]||'id',{
+                ownerTable:table!,
+                parentIds:rowId!==undefined?[rowId]:[],
+                refColumn:info.refColumn,
+                columns:[...info.columns],
+              });
+              recordLoad(relTbl,data.rows.length);
+              const imgCol=labelImageColumn(tblCols);
+              const labelImages=imgCol?Object.fromEntries(data.rows.filter(r=>r[data.key]!=null&&typeof r[imgCol]==='string'&&r[imgCol]).map(r=>[String(r[data.key]),String(r[imgCol])])):{};
+              out[relTbl]={...data,labelImages,refs:refTablesOf(tblCols),relatedRefs:refTablesOf(tblCols)};
+            }catch{/* ignore */}
+          }
+
+          const loadedTables=new Set<string>();
+          for(let pass=0;pass<3;pass++){
+            const pending=[...neededTables.entries()].filter(([t])=>!loadedTables.has(t));
+            if(!pending.length)break;
+            for(const [tbl,colSet] of pending){
+              loadedTables.add(tbl);
+              try{
+                const tblCols=await getCols(tbl);
+                const reqCols=colSet.size?[...colSet]:undefined;
+                const scopedId=refScopeIds[tbl];
+                let data:ExpressionTable;
+                if(scopedId){
+                  data=await systemExpressionReader(session,context).readRow(tbl,scopedId,reqCols);
+                }else{
+                  try{
+                    data=await systemExpressionReader(session,context).table(tbl,reqCols);
+                  }catch{
+                    const physSet=new Set(tblCols.filter(c=>!c.is_virtual).map(c=>c.name));
+                    const physReq=reqCols?reqCols.filter(c=>c==='id'||physSet.has(c)):[];
+                    data=await systemExpressionReader(session,context).table(tbl,physReq.length?physReq:['id']);
+                  }
+                }
+                recordLoad(tbl,data.rows.length);
+                const imgCol=labelImageColumn(tblCols);
+                const labelImages=imgCol?Object.fromEntries(data.rows.filter(r=>r[data.key]!=null&&typeof r[imgCol]==='string'&&r[imgCol]).map(r=>[String(r[data.key]),String(r[imgCol])])):{};
+                out[tbl]={...data,labelImages,refs:refTablesOf(tblCols),relatedRefs:refTablesOf(tblCols)};
+                for(const c of tblCols){
+                  if(c.is_virtual&&c.virtual_expr?.trim()&&data.columns.includes(c.name)){
+                    try{
+                      for(const tr of tableReferences(c.virtual_expr,false))addNeed(tr.table,tr.column);
+                      for(const pr of referencePaths(c.virtual_expr)){
+                        const rc=tblCols.find(x=>x.name===pr.column);
+                        if(rc?.type==='ref'&&rc.ref_table)addNeed(rc.ref_table,pr.property);
+                      }
+                    }catch{/* ignore */}
+                  }
+                }
+              }catch{/* ignore */}
+            }
+          }
+          return out;
+        });
+        return authJsonResponse(request,profile?{data:snapshot,performance:{...metrics,loadMs:performance.now()-started}}:snapshot,token);
+      }catch(error){return authFailure(error);}
+    },
+  };
+}

@@ -1,0 +1,3 @@
+export const SESSION_AGE=30*24*60*60*1000;
+export const SESSION_IDLE=SESSION_AGE;
+export const SESSION_TOUCH_INTERVAL=60000;

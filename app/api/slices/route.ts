@@ -1,12 +1,12 @@
-import {errorStatus} from "@/lib/api";
-import {withAuth} from "@/lib/auth-api";
-import { displayColumnNames } from "@/lib/view-display";
-import { NextResponse } from "next/server";
-import { db, columnsOf, tableExists } from "@/lib/db";
-import { assertIdentifier } from "@/lib/columns";
-import { checkFormula, slices } from "@/lib/automation";
-import { bad, errorMessage, readBody } from "@/lib/api";
-export const dynamic = "force-dynamic";
+import {errorStatus,bad,errorMessage,readBody} from '@/lib/api';
+import {withAuth} from '@/lib/auth-api';
+import {displayColumnNames} from '@/lib/view-display';
+import {NextResponse} from 'next/server';
+import {db,columnsOf,tableExists} from '@/lib/db';
+import {assertIdentifier} from '@/lib/columns';
+import {checkFormula,slices} from '@/lib/automation';
+import {getSystemRuntime,isUniversalPostgresRuntime} from '@/lib/system-runtime';
+export const dynamic='force-dynamic';
 async function handleGET() { try { return NextResponse.json(slices()); } catch(e) { return bad(errorMessage(e),errorStatus(e)); } }
 async function handlePOST(req: Request) { return write(req, false); }
 async function handlePUT(req: Request) { return write(req, true); }
@@ -32,7 +32,23 @@ async function handleDELETE(req: Request) { try {
   return db.prepare("DELETE FROM _slices WHERE name=?").run(name).changes ? NextResponse.json({ ok: true }) : bad("ไม่พบ Slice",404);
 } catch(e) { return bad(errorMessage(e),errorStatus(e)); } }
 
-export const GET = withAuth(handleGET);
-export const POST = withAuth(handlePOST);
-export const PUT = withAuth(handlePUT);
-export const DELETE = withAuth(handleDELETE);
+const legacyGET = withAuth(handleGET);
+const legacyPOST = withAuth(handlePOST);
+const legacyPUT = withAuth(handlePUT);
+const legacyDELETE = withAuth(handleDELETE);
+export async function GET(req: Request, ctx: unknown) {
+  if (isUniversalPostgresRuntime()) return (await getSystemRuntime()).builder.listSlices(req);
+  return legacyGET(req, ctx);
+}
+export async function POST(req: Request, ctx: unknown) {
+  if (isUniversalPostgresRuntime()) return (await getSystemRuntime()).builder.createSlice(req);
+  return legacyPOST(req, ctx);
+}
+export async function PUT(req: Request, ctx: unknown) {
+  if (isUniversalPostgresRuntime()) return (await getSystemRuntime()).builder.updateSlice(req);
+  return legacyPUT(req, ctx);
+}
+export async function DELETE(req: Request, ctx: unknown) {
+  if (isUniversalPostgresRuntime()) return (await getSystemRuntime()).builder.deleteSlice(req);
+  return legacyDELETE(req, ctx);
+}

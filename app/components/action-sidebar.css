@@ -7,6 +7,29 @@
 .action-workspace .action-nav-tools button:hover {background:var(--accent-soft);color:var(--accent);}
 .action-workspace .action-nav-tools .action-nav-delete:hover {background:var(--danger-soft);color:var(--danger);}
 .action-workspace .action-nav-tools svg {width:16px;height:16px;}
+.action-table-group summary small {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  flex:none;
+  min-width:20px;
+  height:19px;
+  padding:1px 5px;
+  margin:0;
+  border:1px solid var(--accent);
+  border-radius:5px;
+  background:var(--accent);
+  color:var(--panel);
+  font-size:10px;
+  font-weight:700;
+  line-height:1;
+  font-variant-numeric:tabular-nums;
+}
+.action-table-group summary small.is-empty {
+  border-color:#cbd5e1;
+  background:#e2e8f0;
+  color:#64748b;
+}
 @media (hover:none), (pointer:coarse) {
  .action-workspace .action-nav-tools {opacity:1;pointer-events:auto;}
 }

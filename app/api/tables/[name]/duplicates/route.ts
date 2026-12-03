@@ -1,3 +1,4 @@
+import {getSystemRuntime,isUniversalPostgresRuntime} from '@/lib/system-runtime';
 import {errorStatus} from "@/lib/api";
 import {withAuth} from "@/lib/auth-api";
 import {NextResponse} from "next/server";
@@ -10,4 +11,6 @@ async function handleGET(req:Request,{params}:{params:{name:string}}){try{
  return NextResponse.json({...duplicateGroups(db,params.name,column),column});
  }catch(e){return bad(errorMessage(e),errorStatus(e));}}
 
-export const GET = withAuth(handleGET);
+const legacyGET = withAuth(handleGET);
+
+export async function GET(req: Request, ctx: { params: Promise<{ name: string }> }) { if (isUniversalPostgresRuntime()) { const { name } = await ctx.params; return (await getSystemRuntime()).tools.tableDuplicates(req, name); } return legacyGET(req, ctx as never); }

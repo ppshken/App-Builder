@@ -1,3 +1,4 @@
+import {getSystemRuntime,isUniversalPostgresRuntime} from '@/lib/system-runtime';
 import {refreshExternalTable} from '@/lib/external-sources';
 import { NextResponse } from "next/server";
 import { withAuth } from "@/lib/auth-api";
@@ -57,5 +58,13 @@ async function handlePOST(req: Request, { params }: {
 catch (e) {
     return bad(errorMessage(e), errorStatus(e));
 } }
-export const GET = withAuth(handleGET);
-export const POST = withAuth(handlePOST);
+const legacyGET = withAuth(handleGET);
+const legacyPOST = withAuth(handlePOST);
+export async function GET(req: Request, ctx: { params: Promise<{ table: string }> }) {
+  if (isUniversalPostgresRuntime()) { const { table } = await ctx.params; return (await getSystemRuntime()).excel.exportWorkbook(req, table); }
+  return legacyGET(req, ctx as never);
+}
+export async function POST(req: Request, ctx: { params: Promise<{ table: string }> }) {
+  if (isUniversalPostgresRuntime()) { const { table } = await ctx.params; return (await getSystemRuntime()).excel.importWorkbook(req, table); }
+  return legacyPOST(req, ctx as never);
+}

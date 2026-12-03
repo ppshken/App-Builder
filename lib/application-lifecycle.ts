@@ -5,19 +5,19 @@ import {copyExternalDefinitions,remapExternalSourceSteps,retainExternalSourcesOn
 import type Database from 'better-sqlite3';
 import {platformDatabase} from './db';
 import {applications,applicationScopeFor,createApplication,assertManageApplication} from './applications';
-import {APPLICATION_CONFIG_TABLES,applicationTable} from './application-context';
+import {APPLICATION_CONFIG_DROP_ORDER,APPLICATION_CONFIG_TABLES,applicationTable} from './application-context';
 import {AuthError,type AuthUser} from './auth';
 import {securitySeparated} from './builder-security';
 import {columnDefinition,readColumns,syncKeyIndex} from './schema';
 import {installRealtimeTriggers} from './realtime-schema';
 import {installAuditing} from './audit-schema';
-import {remapApplicationConfig} from './application-clone-config';
+import {transformApplicationRow} from './application-clone-config';
+export {transformApplicationRow} from './application-clone-config';
 import {remapExpressionTables} from './expression';
 import {assertFormulas,type Column} from './columns';
 type Row=Record<string,any>;
 const quote=(name:string)=>'"'+name+'"';
 function insert(db:Database.Database,table:string,row:Row){const keys=Object.keys(row);db.prepare('INSERT INTO '+quote(table)+'('+keys.map(quote).join(',')+') VALUES('+keys.map(()=>'?').join(',')+')').run(...keys.map(k=>row[k]));}
-export function transformApplicationRow(row:Row,mapping:Record<string,string>,logical:string){return Object.fromEntries(Object.entries(row).map(([key,value])=>{if(typeof value!=='string')return [key,value];if((key.endsWith('_json')||key==='options')&&value.trim()&&/^[\[{]/.test(value.trim())){let json;try{json=JSON.parse(value);}catch(e){if(key==='options')return [key,value];throw e;}return [key,JSON.stringify(remapApplicationConfig(json,mapping,key==='values_json'?'values':key))];}return [key,remapApplicationConfig(value,mapping,key)];}));}
 export function cloneApplication(actor:AuthUser,sourceId:unknown,label:unknown,mode:unknown,includeData=false){
  const source=assertManageApplication(actor,sourceId);if(!['shared','new'].includes(String(mode))||typeof includeData!=='boolean')throw new AuthError('เลือกรูปแบบฐานข้อมูลให้ถูกต้อง');
  const db=platformDatabase(),scope=applicationScopeFor(actor,source.id),tables=Object.entries(scope.datasets||{}).filter(([,rights])=>rights.read).map(([name])=>name);
@@ -56,7 +56,7 @@ export function deleteApplication(actor:AuthUser,id:unknown){
   retainExternalSourcesOnAppDelete(db,app.id);
   db.prepare("UPDATE _tables SET owner_app_id='default' WHERE owner_app_id=?").run(app.id);
   db.prepare('DELETE FROM _application_members WHERE app_id=?').run(app.id);
-  for(const name of ['_table_overlays','_user_setting_values','_user_setting_defs','_role_actions','_automation_jobs','_automations','_pdf_templates','_app_versions','_views','_actions','_slices','_app_settings'])db.exec('DROP TABLE '+quote(applicationTable(app.id,name)));
+  for(const name of APPLICATION_CONFIG_DROP_ORDER)db.exec('DROP TABLE '+quote(applicationTable(app.id,name)));
   db.prepare('DELETE FROM _applications WHERE id=?').run(app.id);if((db.pragma('foreign_key_check') as unknown[]).length)throw new AuthError('ข้อมูลอ้างอิงไม่ถูกต้อง ยกเลิกการลบแอพแล้ว');return {ok:true};
  }).immediate();
 }

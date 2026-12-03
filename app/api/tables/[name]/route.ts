@@ -1,3 +1,4 @@
+import {getSystemRuntime,isUniversalPostgresRuntime} from '@/lib/system-runtime';
 import {addBuilderColumn} from '@/lib/table-builder';
 import {isDeepStrictEqual} from 'node:util';
 import {validateCreateGuard} from '@/lib/table-create-guard';
@@ -181,5 +182,19 @@ function updateViewColumns(table: string, old: string, next?: string) {
   }
 }
 
-export const PATCH = withAuth(handlePATCH);
-export const DELETE = withAuth(handleDELETE);
+const legacyPATCH = withAuth(handlePATCH);
+export async function PATCH(req: Request, ctx: { params: Promise<{ name: string }> }) {
+  if (isUniversalPostgresRuntime()) {
+    const { name } = await ctx.params;
+    return (await getSystemRuntime()).builder.patchTable(req, name);
+  }
+  return legacyPATCH(req, ctx as never);
+}
+const legacyDELETE = withAuth(handleDELETE);
+export async function DELETE(req: Request, ctx: { params: Promise<{ name: string }> }) {
+  if (isUniversalPostgresRuntime()) {
+    const { name } = await ctx.params;
+    return (await getSystemRuntime()).builder.deleteTable(req, name);
+  }
+  return legacyDELETE(req, ctx as never);
+}

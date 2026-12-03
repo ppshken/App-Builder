@@ -1,3 +1,4 @@
+import {getSystemRuntime,isUniversalPostgresRuntime} from "@/lib/system-runtime";
 import {resolveImageFolder,imagePathIsExpression} from "@/lib/media-settings";
 import {expressionContext} from "@/lib/expression-context";
 import {refTablesOf} from "@/lib/columns";
@@ -42,4 +43,8 @@ async function handlePOST(req: Request) {
   } catch (e) { return bad(errorMessage(e),errorStatus(e)); }
 }
 
-export const POST = withAuth(handlePOST);
+const legacyPOST = withAuth(handlePOST);
+export async function POST(req: Request, ctx: unknown) {
+  if (isUniversalPostgresRuntime()) return (await getSystemRuntime()).images.upload(req);
+  return legacyPOST(req, ctx as never);
+}

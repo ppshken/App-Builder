@@ -5,7 +5,7 @@ import {sliceSqlNode} from './slice-sql';
 import {assertTablePermission} from './permissions';
 import {hasRowRule} from './row-access';
 type Node=ReturnType<typeof parseExpression>;
-export type AggregateReader=(op:'COUNT'|'SUM',input:Node,outer:(name:string)=>Value)=>number|undefined;
+export type AggregateReader=(op:'COUNT'|'SUM'|'MIN'|'MAX',input:Node,outer:(name:string)=>Value)=>number|null|undefined;
 export function formulaAggregate(database:Database.Database,columnsOf:(table:string)=>Column[],exists:(table:string)=>boolean,email:string):AggregateReader{
  const valid=new Map<string,boolean>(),indexes=new Map<string,boolean>(),results=new Map<string,number>(),hasRows=new Map<string,boolean>();
  const existingTables=new Map<string,boolean>();
@@ -16,6 +16,7 @@ export function formulaAggregate(database:Database.Database,columnsOf:(table:str
   return statement;
  };
  return (op,input,outer)=>{
+  if(op!=='COUNT'&&op!=='SUM')return;
   const select=input.kind==='call'&&input.name==='SELECT'?input:null,source=select?select.args[0]:input;
   if(source.kind!=='table'||!IDENT.test(source.table))return;
   if(!existingTables.has(source.table))existingTables.set(source.table,exists(source.table));

@@ -9,7 +9,7 @@ import { normalizeMaxLength, assertLabels, assertFormulas, assertIdentifier, Col
 import {assertUniqueColumn} from "./unique";
 import { columnsOf, db, tableExists } from "./db";
 
-export function normalizeColumns(input: unknown, overrides: FormulaSchema = {}): Column[] {
+export function normalizeColumns(input: unknown, overrides: FormulaSchema = {}, deferFormulaValidation = false): Column[] {
   if (!Array.isArray(input) || !input.length || input.length > 200) throw new Error("ตารางต้องมี 1–200 คอลัมน์");
   const seen = new Set<string>();
   const cols = input.map((raw, pos) => {
@@ -57,7 +57,7 @@ export function normalizeColumns(input: unknown, overrides: FormulaSchema = {}):
   assertLabels(cols);
   const schema = Object.fromEntries((db.prepare("SELECT name FROM _tables").all() as { name: string }[]).map(t => [t.name, columnsOf(t.name)]));
   const owner=Object.keys(overrides)[0]||"__new_table";
-  assertFormulas(cols, { ...schema, ...overrides,[owner]:cols }, owner);
+  if(!deferFormulaValidation)assertFormulas(cols, { ...schema, ...overrides,[owner]:cols }, owner);
   assertPartSchema({...schema,[owner]:cols});
   return cols;
 }

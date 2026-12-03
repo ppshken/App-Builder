@@ -1,4 +1,8 @@
-import {requestUser,ownerExists} from "@/lib/auth";import {authResponse,authFailure} from "@/lib/auth-response";
-import {accessFor} from "@/lib/permissions";import {NO_ACCESS} from "@/lib/access";
-export const dynamic="force-dynamic";
-export async function GET(req:Request){try{const user=requestUser(req);return authResponse(req,{user,needsSetup:!ownerExists(),access:user?accessFor(user):NO_ACCESS});}catch(e){return authFailure(e);}}
+import {legacyAuthHttp} from '@/lib/legacy-auth-http';
+import {getSystemRuntime,isUniversalPostgresRuntime} from '@/lib/system-runtime';
+
+export const dynamic='force-dynamic';
+export async function GET(request:Request){
+  if(isUniversalPostgresRuntime())return (await getSystemRuntime()).auth.session(request);
+  return legacyAuthHttp.session(request);
+}

@@ -1,3 +1,4 @@
+import {getSystemRuntime,isUniversalPostgresRuntime} from '@/lib/system-runtime';
 import {parseProjection,projectionColumns} from '@/lib/view-projection';
 import {formulaInputColumns,readMetrics} from '@/lib/formula-performance';
 import {assertTablePermission} from "@/lib/permissions";
@@ -75,5 +76,13 @@ async function handlePOST(req: Request) {
   } catch (e) { return bad(errorMessage(e),errorStatus(e)); }
 }
 
-export const GET = withAuth(handleGET);
-export const POST = withAuth(handlePOST);
+const legacyGET = withAuth(handleGET);
+const legacyPOST = withAuth(handlePOST);
+export async function GET(req: Request, ctx: unknown) {
+  if (isUniversalPostgresRuntime()) return (await getSystemRuntime()).legacyData.expressionData(req);
+  return legacyGET(req, ctx as never);
+}
+export async function POST(req: Request, ctx: unknown) {
+  if (isUniversalPostgresRuntime()) return (await getSystemRuntime()).legacyData.expressionData(req);
+  return legacyPOST(req, ctx as never);
+}

@@ -4,7 +4,9 @@ if(!base||!process.env.NOCODE_TEST_DB?.includes('integration-'))throw Error('Use
  const token=process.env.NOCODE_TEST_COOKIE.split('=')[1],hash=createHash('sha256').update(token).digest('hex'),day=24*60*60*1000;
  const context=await browser.newContext({viewport:{width:1280,height:900}}),page=await context.newPage();let pulses=0;page.on('request',r=>{if(new URL(r.url()).pathname==='/api/auth/session')pulses++;});await page.clock.install({time:Date.now()});
  await page.goto(base+'/apps');await expect(page.getByRole('heading',{name:'แอปของฉัน',exact:true})).toBeVisible();await expect.poll(()=>pulses).toBeGreaterThan(0);
- const renewedCookie=(await context.cookies()).find(c=>c.name==='nocode_session');assert(renewedCookie.httpOnly);assert.equal(renewedCookie.sameSite,'Lax');assert(renewedCookie.expires*1000>Date.now()+29*day);
+ // The request event can fire before Chrome has processed the response cookie.
+ await expect.poll(async()=>((await context.cookies()).find(c=>c.name==='nocode_session')?.expires??0)*1000).toBeGreaterThan(Date.now()+29*day);
+ const renewedCookie=(await context.cookies()).find(c=>c.name==='nocode_session');assert(renewedCookie.httpOnly);assert.equal(renewedCookie.sameSite,'Lax');
  // Renew a still-valid legacy lease through an ordinary authenticated API call.
  database.prepare('UPDATE _sessions SET last_seen=?,expires_at=? WHERE token_hash=?').run(Date.now(),Date.now()+12*60*60*1000,hash);
  const response=await fetch(base+'/api/tables');assert(response.ok);assert.match(response.headers.get('set-cookie'),/Max-Age=2592000/);assert(database.prepare('SELECT expires_at FROM _sessions WHERE token_hash=?').get(hash).expires_at>Date.now()+29*day);

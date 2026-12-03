@@ -6,5 +6,8 @@ export function validateViewDisplayName(source:unknown,schema?:FormulaSchema){
  const error=formulaErrors([{name:'view_title',label:'Display Name',type:'text',default_expr:text}],schema)['view_title.default_expr'];if(error)throw Error(error);return text;
 }
 export function displayNameValue(source:string,context:ExpressionOptions={}){
- const result=evaluateExpression(source,{},context);if(result===null)return '';if(typeof result!=='string'&&typeof result!=='number')throw Error('Display Name ต้องคืนข้อความหรือตัวเลข');if(typeof result==='number'&&!Number.isFinite(result))throw Error('Display Name ต้องเป็นค่าที่ถูกต้อง');const text=String(result).trim();if(text.length>100)throw Error('ผลลัพธ์ Display Name ต้องไม่เกิน 100 ตัวอักษร');return text;
+ return formatViewDisplayName(evaluateExpression(source,{},context));
+}
+export function formatViewDisplayName(result:unknown){
+ if(result===null)return '';if(typeof result!=='string'&&typeof result!=='number')throw Error('Display Name ต้องคืนข้อความหรือตัวเลข');if(typeof result==='number'&&!Number.isFinite(result))throw Error('Display Name ต้องเป็นค่าที่ถูกต้อง');const text=String(result).trim();if(text.length>100)throw Error('ผลลัพธ์ Display Name ต้องไม่เกิน 100 ตัวอักษร');return text;
 }

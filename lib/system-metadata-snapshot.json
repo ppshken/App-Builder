@@ -1,0 +1,1926 @@
+{
+  "commands": [
+    {
+      "kind": "createTable",
+      "table": "_applications",
+      "columns": [
+        {
+          "name": "id",
+          "type": "text"
+        },
+        {
+          "name": "label",
+          "type": "text"
+        },
+        {
+          "name": "description",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "created_at",
+          "type": "bigint"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": []
+    },
+    {
+      "kind": "createTable",
+      "table": "_tables",
+      "columns": [
+        {
+          "name": "name",
+          "type": "text"
+        },
+        {
+          "name": "label",
+          "type": "text"
+        },
+        {
+          "name": "source_kind",
+          "type": "text",
+          "default": "INTERNAL_DATABASE"
+        },
+        {
+          "name": "source_id",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "owner_app_id",
+          "type": "text",
+          "default": "default"
+        },
+        {
+          "name": "create_if",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "create_error",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "realtime_enabled",
+          "type": "integer",
+          "default": 0
+        }
+      ],
+      "primaryKey": [
+        "name"
+      ],
+      "foreignKeys": []
+    },
+    {
+      "kind": "createIndex",
+      "table": "_tables",
+      "name": "_md0__tables",
+      "columns": [
+        "owner_app_id"
+      ],
+      "unique": false,
+      "caseInsensitiveColumns": []
+    },
+    {
+      "kind": "createTable",
+      "table": "_columns",
+      "columns": [
+        {
+          "name": "id",
+          "type": "integer",
+          "identity": true
+        },
+        {
+          "name": "table_name",
+          "type": "text"
+        },
+        {
+          "name": "name",
+          "type": "text"
+        },
+        {
+          "name": "label",
+          "type": "text"
+        },
+        {
+          "name": "type",
+          "type": "text"
+        },
+        {
+          "name": "options",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "ref_table",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "required",
+          "type": "integer",
+          "nullable": true,
+          "default": 0
+        },
+        {
+          "name": "pos",
+          "type": "integer",
+          "nullable": true,
+          "default": 0
+        },
+        {
+          "name": "part_invalid_value_error",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "invalid_value_error",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "auto_number_json",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "scan_enabled",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "related_required",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "ref_delete_cascade",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "ref_allow_add",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "input_mode",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "button_limit",
+          "type": "integer",
+          "nullable": true
+        },
+        {
+          "name": "is_virtual",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "virtual_expr",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "default_expr",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "show_if",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "valid_if",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "required_if",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "editable_if",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "is_key",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "is_label",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "list_limit",
+          "type": "integer",
+          "default": 5
+        },
+        {
+          "name": "is_editable",
+          "type": "integer",
+          "default": 1
+        },
+        {
+          "name": "is_unique",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "image_path",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "file_path",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "gps_auto",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "max_length",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "is_part_of",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "part_show_if",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "part_add_if",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "part_valid_if",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "reset_on_edit",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "reset_columns_json",
+          "type": "text",
+          "default": "[]"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "table_name"
+          ],
+          "table": "_tables",
+          "referencedColumns": [
+            "name"
+          ],
+          "onDelete": "CASCADE"
+        }
+      ]
+    },
+    {
+      "kind": "createIndex",
+      "table": "_columns",
+      "name": "_md0__columns",
+      "columns": [
+        "table_name",
+        "name"
+      ],
+      "unique": true,
+      "caseInsensitiveColumns": []
+    },
+    {
+      "kind": "createTable",
+      "table": "_slices",
+      "columns": [
+        {
+          "name": "name",
+          "type": "text"
+        },
+        {
+          "name": "label",
+          "type": "text"
+        },
+        {
+          "name": "table_name",
+          "type": "text"
+        },
+        {
+          "name": "filter_expr",
+          "type": "text",
+          "default": "TRUE"
+        },
+        {
+          "name": "columns_json",
+          "type": "text",
+          "default": "[]"
+        }
+      ],
+      "primaryKey": [
+        "name"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "table_name"
+          ],
+          "table": "_tables",
+          "referencedColumns": [
+            "name"
+          ],
+          "onDelete": "CASCADE"
+        }
+      ]
+    },
+    {
+      "kind": "createTable",
+      "table": "_views",
+      "columns": [
+        {
+          "name": "name",
+          "type": "text"
+        },
+        {
+          "name": "label",
+          "type": "text"
+        },
+        {
+          "name": "table_name",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "kind",
+          "type": "text"
+        },
+        {
+          "name": "position",
+          "type": "text"
+        },
+        {
+          "name": "pos",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "columns_json",
+          "type": "text",
+          "default": "[]"
+        },
+        {
+          "name": "sort_column",
+          "type": "text",
+          "default": "id"
+        },
+        {
+          "name": "sort_dir",
+          "type": "text",
+          "default": "desc"
+        },
+        {
+          "name": "icon",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "group_column",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "group_dir",
+          "type": "text",
+          "default": "asc"
+        },
+        {
+          "name": "menu_group",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "show_if",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "display_json",
+          "type": "text",
+          "default": "{}"
+        },
+        {
+          "name": "inline_ref",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "slice_name",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "system_generated",
+          "type": "integer",
+          "default": 0
+        }
+      ],
+      "primaryKey": [
+        "name"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "slice_name"
+          ],
+          "table": "_slices",
+          "referencedColumns": [
+            "name"
+          ],
+          "onDelete": "NO ACTION"
+        },
+        {
+          "columns": [
+            "table_name"
+          ],
+          "table": "_tables",
+          "referencedColumns": [
+            "name"
+          ],
+          "onDelete": "CASCADE"
+        }
+      ]
+    },
+    {
+      "kind": "createTable",
+      "table": "_actions",
+      "columns": [
+        {
+          "name": "name",
+          "type": "text"
+        },
+        {
+          "name": "label",
+          "type": "text"
+        },
+        {
+          "name": "table_name",
+          "type": "text"
+        },
+        {
+          "name": "kind",
+          "type": "text"
+        },
+        {
+          "name": "condition_expr",
+          "type": "text",
+          "default": "TRUE"
+        },
+        {
+          "name": "values_json",
+          "type": "text",
+          "default": "{}"
+        },
+        {
+          "name": "confirmation",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "config_json",
+          "type": "text",
+          "default": "{}"
+        },
+        {
+          "name": "appearance_json",
+          "type": "text",
+          "default": "{}"
+        }
+      ],
+      "primaryKey": [
+        "name"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "table_name"
+          ],
+          "table": "_tables",
+          "referencedColumns": [
+            "name"
+          ],
+          "onDelete": "CASCADE"
+        }
+      ]
+    },
+    {
+      "kind": "createTable",
+      "table": "_app_settings",
+      "columns": [
+        {
+          "name": "id",
+          "type": "integer",
+          "allowedValues": [
+            1
+          ]
+        },
+        {
+          "name": "name",
+          "type": "text"
+        },
+        {
+          "name": "icon",
+          "type": "text"
+        },
+        {
+          "name": "color",
+          "type": "text"
+        },
+        {
+          "name": "mode",
+          "type": "text"
+        },
+        {
+          "name": "list_card_templates_json",
+          "type": "text",
+          "default": "[]"
+        },
+        {
+          "name": "image_allow_gallery",
+          "type": "integer",
+          "default": 1
+        },
+        {
+          "name": "header_json",
+          "type": "text",
+          "default": "{}"
+        },
+        {
+          "name": "navigation_json",
+          "type": "text",
+          "default": "{}"
+        },
+        {
+          "name": "icon_image",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "home_view",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "image_max_edge",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "image_quality",
+          "type": "integer",
+          "default": 85
+        },
+        {
+          "name": "image_format",
+          "type": "text",
+          "default": "original"
+        },
+        {
+          "name": "image_max_mb",
+          "type": "real",
+          "default": 5
+        },
+        {
+          "name": "image_storage",
+          "type": "text",
+          "default": "database"
+        },
+        {
+          "name": "image_folder",
+          "type": "text",
+          "default": "images"
+        },
+        {
+          "name": "display_defaults_json",
+          "type": "text",
+          "default": "{}"
+        },
+        {
+          "name": "font",
+          "type": "text",
+          "default": "sarabun"
+        },
+        {
+          "name": "font_weight",
+          "type": "integer",
+          "default": 400
+        },
+        {
+          "name": "font_size",
+          "type": "integer",
+          "default": 14
+        },
+        {
+          "name": "loading_style",
+          "type": "text",
+          "default": "text"
+        },
+        {
+          "name": "loading_text",
+          "type": "text",
+          "default": "กำลังโหลด…"
+        },
+        {
+          "name": "custom_color",
+          "type": "text",
+          "default": "#2563EB"
+        },
+        {
+          "name": "list_reference_version",
+          "type": "integer",
+          "default": 0
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": []
+    },
+    {
+      "kind": "createTable",
+      "table": "_application_datasets",
+      "columns": [
+        {
+          "name": "app_id",
+          "type": "text"
+        },
+        {
+          "name": "table_name",
+          "type": "text"
+        },
+        {
+          "name": "can_read",
+          "type": "integer",
+          "default": 1
+        },
+        {
+          "name": "can_create",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "can_update",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "can_delete",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "can_export",
+          "type": "integer",
+          "default": 0
+        }
+      ],
+      "primaryKey": [
+        "app_id",
+        "table_name"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "table_name"
+          ],
+          "table": "_tables",
+          "referencedColumns": [
+            "name"
+          ],
+          "onDelete": "CASCADE"
+        },
+        {
+          "columns": [
+            "app_id"
+          ],
+          "table": "_applications",
+          "referencedColumns": [
+            "id"
+          ],
+          "onDelete": "CASCADE"
+        }
+      ]
+    },
+    {
+      "kind": "createTable",
+      "table": "_application_roles",
+      "columns": [
+        {
+          "name": "app_id",
+          "type": "text"
+        },
+        {
+          "name": "role_name",
+          "type": "text"
+        },
+        {
+          "name": "can_use",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "builder",
+          "type": "integer",
+          "default": 0
+        }
+      ],
+      "primaryKey": [
+        "app_id",
+        "role_name"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "role_name"
+          ],
+          "table": "_roles",
+          "referencedColumns": [
+            "name"
+          ],
+          "onDelete": "CASCADE"
+        },
+        {
+          "columns": [
+            "app_id"
+          ],
+          "table": "_applications",
+          "referencedColumns": [
+            "id"
+          ],
+          "onDelete": "CASCADE"
+        }
+      ]
+    },
+    {
+      "kind": "createTable",
+      "table": "_application_local_roles",
+      "columns": [
+        {
+          "name": "app_id",
+          "type": "text"
+        },
+        {
+          "name": "name",
+          "type": "text"
+        },
+        {
+          "name": "label",
+          "type": "text"
+        },
+        {
+          "name": "auto_grant",
+          "type": "integer",
+          "default": 0,
+          "allowedValues": [
+            0,
+            1
+          ]
+        }
+      ],
+      "primaryKey": [
+        "app_id",
+        "name"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "app_id"
+          ],
+          "table": "_applications",
+          "referencedColumns": [
+            "id"
+          ],
+          "onDelete": "CASCADE"
+        }
+      ]
+    },
+    {
+      "kind": "createIndex",
+      "table": "_application_local_roles",
+      "name": "_md0__application_local_roles",
+      "columns": [
+        "app_id",
+        "label"
+      ],
+      "unique": true,
+      "caseInsensitiveColumns": [
+        "label"
+      ]
+    },
+    {
+      "kind": "createTable",
+      "table": "_application_members",
+      "columns": [
+        {
+          "name": "app_id",
+          "type": "text"
+        },
+        {
+          "name": "user_id",
+          "type": "bigint"
+        },
+        {
+          "name": "role_name",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "can_use",
+          "type": "integer",
+          "default": 0,
+          "allowedValues": [
+            0,
+            1
+          ]
+        }
+      ],
+      "primaryKey": [
+        "app_id",
+        "user_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "app_id",
+            "role_name"
+          ],
+          "table": "_application_local_roles",
+          "referencedColumns": [
+            "app_id",
+            "name"
+          ],
+          "onDelete": "RESTRICT"
+        },
+        {
+          "columns": [
+            "user_id"
+          ],
+          "table": "_users",
+          "referencedColumns": [
+            "id"
+          ],
+          "onDelete": "CASCADE"
+        },
+        {
+          "columns": [
+            "app_id"
+          ],
+          "table": "_applications",
+          "referencedColumns": [
+            "id"
+          ],
+          "onDelete": "CASCADE"
+        }
+      ],
+      "requiresNonNull": [
+        {
+          "whenColumn": "can_use",
+          "equals": 1,
+          "column": "role_name"
+        }
+      ]
+    },
+    {
+      "kind": "createIndex",
+      "table": "_application_members",
+      "name": "_md0__application_members",
+      "columns": [
+        "user_id",
+        "app_id"
+      ],
+      "unique": false,
+      "caseInsensitiveColumns": []
+    },
+    {
+      "kind": "createTable",
+      "table": "_application_role_tables",
+      "columns": [
+        {
+          "name": "app_id",
+          "type": "text"
+        },
+        {
+          "name": "role_name",
+          "type": "text"
+        },
+        {
+          "name": "table_name",
+          "type": "text"
+        },
+        {
+          "name": "can_read",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "can_create",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "can_update",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "can_delete",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "can_export",
+          "type": "integer",
+          "default": 0
+        }
+      ],
+      "primaryKey": [
+        "app_id",
+        "role_name",
+        "table_name"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "app_id",
+            "role_name"
+          ],
+          "table": "_application_local_roles",
+          "referencedColumns": [
+            "app_id",
+            "name"
+          ],
+          "onDelete": "CASCADE"
+        },
+        {
+          "columns": [
+            "table_name"
+          ],
+          "table": "_tables",
+          "referencedColumns": [
+            "name"
+          ],
+          "onDelete": "CASCADE"
+        }
+      ]
+    },
+    {
+      "kind": "createTable",
+      "table": "_application_role_actions",
+      "columns": [
+        {
+          "name": "app_id",
+          "type": "text"
+        },
+        {
+          "name": "role_name",
+          "type": "text"
+        },
+        {
+          "name": "action_name",
+          "type": "text"
+        }
+      ],
+      "primaryKey": [
+        "app_id",
+        "role_name",
+        "action_name"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "app_id",
+            "role_name"
+          ],
+          "table": "_application_local_roles",
+          "referencedColumns": [
+            "app_id",
+            "name"
+          ],
+          "onDelete": "CASCADE"
+        }
+      ]
+    },
+    {
+      "kind": "createTable",
+      "table": "_application_role_rows",
+      "columns": [
+        {
+          "name": "app_id",
+          "type": "text"
+        },
+        {
+          "name": "role_name",
+          "type": "text"
+        },
+        {
+          "name": "table_name",
+          "type": "text"
+        },
+        {
+          "name": "operation",
+          "type": "text",
+          "allowedValues": [
+            "read",
+            "create",
+            "update",
+            "delete"
+          ]
+        },
+        {
+          "name": "expression",
+          "type": "text"
+        }
+      ],
+      "primaryKey": [
+        "app_id",
+        "role_name",
+        "table_name",
+        "operation"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "app_id",
+            "role_name"
+          ],
+          "table": "_application_local_roles",
+          "referencedColumns": [
+            "app_id",
+            "name"
+          ],
+          "onDelete": "CASCADE"
+        },
+        {
+          "columns": [
+            "table_name"
+          ],
+          "table": "_tables",
+          "referencedColumns": [
+            "name"
+          ],
+          "onDelete": "CASCADE"
+        }
+      ]
+    },
+    {
+      "kind": "createTable",
+      "table": "_builder_security",
+      "columns": [
+        {
+          "name": "id",
+          "type": "integer",
+          "allowedValues": [
+            1
+          ]
+        },
+        {
+          "name": "separated",
+          "type": "integer",
+          "default": 0,
+          "allowedValues": [
+            0,
+            1
+          ]
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": []
+    },
+    {
+      "kind": "createTable",
+      "table": "_application_builders",
+      "columns": [
+        {
+          "name": "app_id",
+          "type": "text"
+        },
+        {
+          "name": "user_id",
+          "type": "bigint"
+        }
+      ],
+      "primaryKey": [
+        "app_id",
+        "user_id"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "user_id"
+          ],
+          "table": "_users",
+          "referencedColumns": [
+            "id"
+          ],
+          "onDelete": "CASCADE"
+        },
+        {
+          "columns": [
+            "app_id"
+          ],
+          "table": "_applications",
+          "referencedColumns": [
+            "id"
+          ],
+          "onDelete": "CASCADE"
+        }
+      ]
+    },
+    {
+      "kind": "createTable",
+      "table": "_role_tables",
+      "columns": [
+        {
+          "name": "role_name",
+          "type": "text"
+        },
+        {
+          "name": "table_name",
+          "type": "text"
+        },
+        {
+          "name": "can_read",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "can_create",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "can_update",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "can_delete",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "can_export",
+          "type": "integer",
+          "default": 0
+        }
+      ],
+      "primaryKey": [
+        "role_name",
+        "table_name"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "table_name"
+          ],
+          "table": "_tables",
+          "referencedColumns": [
+            "name"
+          ],
+          "onDelete": "CASCADE"
+        },
+        {
+          "columns": [
+            "role_name"
+          ],
+          "table": "_roles",
+          "referencedColumns": [
+            "name"
+          ],
+          "onDelete": "CASCADE"
+        }
+      ]
+    },
+    {
+      "kind": "createTable",
+      "table": "_role_actions",
+      "columns": [
+        {
+          "name": "role_name",
+          "type": "text"
+        },
+        {
+          "name": "action_name",
+          "type": "text"
+        }
+      ],
+      "primaryKey": [
+        "role_name",
+        "action_name"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "action_name"
+          ],
+          "table": "_actions",
+          "referencedColumns": [
+            "name"
+          ],
+          "onDelete": "CASCADE"
+        },
+        {
+          "columns": [
+            "role_name"
+          ],
+          "table": "_roles",
+          "referencedColumns": [
+            "name"
+          ],
+          "onDelete": "CASCADE"
+        }
+      ]
+    },
+    {
+      "kind": "createTable",
+      "table": "_role_row_rules",
+      "columns": [
+        {
+          "name": "role_name",
+          "type": "text"
+        },
+        {
+          "name": "table_name",
+          "type": "text"
+        },
+        {
+          "name": "operation",
+          "type": "text"
+        },
+        {
+          "name": "expression",
+          "type": "text"
+        }
+      ],
+      "primaryKey": [
+        "role_name",
+        "table_name",
+        "operation"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "table_name"
+          ],
+          "table": "_tables",
+          "referencedColumns": [
+            "name"
+          ],
+          "onDelete": "CASCADE"
+        },
+        {
+          "columns": [
+            "role_name"
+          ],
+          "table": "_roles",
+          "referencedColumns": [
+            "name"
+          ],
+          "onDelete": "CASCADE"
+        }
+      ]
+    },
+    {
+      "kind": "createTable",
+      "table": "_audit_log",
+      "columns": [
+        {
+          "name": "event_id",
+          "type": "text"
+        },
+        {
+          "name": "request_id",
+          "type": "text"
+        },
+        {
+          "name": "occurred_at",
+          "type": "bigint"
+        },
+        {
+          "name": "actor_id",
+          "type": "bigint"
+        },
+        {
+          "name": "actor_name",
+          "type": "text"
+        },
+        {
+          "name": "actor_email",
+          "type": "text"
+        },
+        {
+          "name": "actor_role",
+          "type": "text"
+        },
+        {
+          "name": "category",
+          "type": "text"
+        },
+        {
+          "name": "entity_type",
+          "type": "text"
+        },
+        {
+          "name": "entity_key",
+          "type": "text"
+        },
+        {
+          "name": "entity_label",
+          "type": "text"
+        },
+        {
+          "name": "operation",
+          "type": "text"
+        },
+        {
+          "name": "source",
+          "type": "text"
+        },
+        {
+          "name": "changes_json",
+          "type": "text"
+        }
+      ],
+      "primaryKey": [
+        "event_id"
+      ],
+      "foreignKeys": []
+    },
+    {
+      "kind": "createIndex",
+      "table": "_audit_log",
+      "name": "_md0__audit_log",
+      "columns": [
+        "actor_email",
+        "occurred_at"
+      ],
+      "unique": false,
+      "caseInsensitiveColumns": []
+    },
+    {
+      "kind": "createIndex",
+      "table": "_audit_log",
+      "name": "_md1__audit_log",
+      "columns": [
+        "category",
+        "occurred_at"
+      ],
+      "unique": false,
+      "caseInsensitiveColumns": []
+    },
+    {
+      "kind": "createIndex",
+      "table": "_audit_log",
+      "name": "_md2__audit_log",
+      "columns": [
+        "request_id"
+      ],
+      "unique": false,
+      "caseInsensitiveColumns": []
+    },
+    {
+      "kind": "createIndex",
+      "table": "_audit_log",
+      "name": "_md3__audit_log",
+      "columns": [
+        "occurred_at"
+      ],
+      "unique": false,
+      "caseInsensitiveColumns": []
+    },
+    {
+      "kind": "createTable",
+      "table": "_release_data_versions",
+      "columns": [
+        {
+          "name": "table_name",
+          "type": "text"
+        },
+        {
+          "name": "revision",
+          "type": "bigint",
+          "default": 0
+        }
+      ],
+      "primaryKey": [
+        "table_name"
+      ],
+      "foreignKeys": []
+    },
+    {
+      "kind": "createTable",
+      "table": "_table_overlays",
+      "columns": [
+        {
+          "name": "table_name",
+          "type": "text"
+        },
+        {
+          "name": "config_json",
+          "type": "text"
+        }
+      ],
+      "primaryKey": [
+        "table_name"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "table_name"
+          ],
+          "table": "_tables",
+          "referencedColumns": [
+            "name"
+          ],
+          "onDelete": "CASCADE"
+        }
+      ]
+    },
+    {
+      "kind": "createTable",
+      "table": "_pdf_templates",
+      "columns": [
+        {
+          "name": "name",
+          "type": "text"
+        },
+        {
+          "name": "label",
+          "type": "text"
+        },
+        {
+          "name": "table_name",
+          "type": "text"
+        },
+        {
+          "name": "config_json",
+          "type": "text"
+        }
+      ],
+      "primaryKey": [
+        "name"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "table_name"
+          ],
+          "table": "_tables",
+          "referencedColumns": [
+            "name"
+          ],
+          "onDelete": "NO ACTION"
+        }
+      ]
+    },
+    {
+      "kind": "createTable",
+      "table": "_automations",
+      "columns": [
+        {
+          "name": "name",
+          "type": "text"
+        },
+        {
+          "name": "label",
+          "type": "text"
+        },
+        {
+          "name": "table_name",
+          "type": "text"
+        },
+        {
+          "name": "enabled",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "event",
+          "type": "text"
+        },
+        {
+          "name": "config_json",
+          "type": "text"
+        },
+        {
+          "name": "owner_id",
+          "type": "bigint"
+        },
+        {
+          "name": "next_run_at",
+          "type": "bigint",
+          "default": 0
+        }
+      ],
+      "primaryKey": [
+        "name"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "table_name"
+          ],
+          "table": "_tables",
+          "referencedColumns": [
+            "name"
+          ],
+          "onDelete": "NO ACTION"
+        }
+      ]
+    },
+    {
+      "kind": "createIndex",
+      "table": "_automations",
+      "name": "_md0__automations",
+      "columns": [
+        "table_name",
+        "event",
+        "enabled"
+      ],
+      "unique": false,
+      "caseInsensitiveColumns": []
+    },
+    {
+      "kind": "createTable",
+      "table": "_automation_jobs",
+      "columns": [
+        {
+          "name": "id",
+          "type": "text"
+        },
+        {
+          "name": "automation_name",
+          "type": "text"
+        },
+        {
+          "name": "label",
+          "type": "text"
+        },
+        {
+          "name": "table_name",
+          "type": "text"
+        },
+        {
+          "name": "row_id",
+          "type": "bigint"
+        },
+        {
+          "name": "actor_id",
+          "type": "bigint"
+        },
+        {
+          "name": "event",
+          "type": "text"
+        },
+        {
+          "name": "status",
+          "type": "text"
+        },
+        {
+          "name": "created_at",
+          "type": "bigint"
+        },
+        {
+          "name": "updated_at",
+          "type": "bigint"
+        },
+        {
+          "name": "next_step",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "attempts",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "config_json",
+          "type": "text"
+        },
+        {
+          "name": "row_json",
+          "type": "text"
+        },
+        {
+          "name": "outputs_json",
+          "type": "text",
+          "default": "[]"
+        },
+        {
+          "name": "error",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": []
+    },
+    {
+      "kind": "createIndex",
+      "table": "_automation_jobs",
+      "name": "_md0__automation_jobs",
+      "columns": [
+        "actor_id",
+        "updated_at"
+      ],
+      "unique": false,
+      "caseInsensitiveColumns": []
+    },
+    {
+      "kind": "createIndex",
+      "table": "_automation_jobs",
+      "name": "_md1__automation_jobs",
+      "columns": [
+        "created_at"
+      ],
+      "unique": false,
+      "caseInsensitiveColumns": []
+    },
+    {
+      "kind": "createIndex",
+      "table": "_automation_jobs",
+      "name": "_md2__automation_jobs",
+      "columns": [
+        "status",
+        "created_at"
+      ],
+      "unique": false,
+      "caseInsensitiveColumns": []
+    },
+    {
+      "kind": "createIndex",
+      "table": "_automation_jobs",
+      "name": "_md3__automation_jobs",
+      "columns": [
+        "automation_name",
+        "event",
+        "id"
+      ],
+      "unique": true,
+      "caseInsensitiveColumns": []
+    },
+    {
+      "kind": "createTable",
+      "table": "_app_versions",
+      "columns": [
+        {
+          "name": "id",
+          "type": "text"
+        },
+        {
+          "name": "owner",
+          "type": "bigint"
+        },
+        {
+          "name": "label",
+          "type": "text"
+        },
+        {
+          "name": "created_at",
+          "type": "bigint"
+        },
+        {
+          "name": "config_json",
+          "type": "text"
+        },
+        {
+          "name": "before_json",
+          "type": "text"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "foreignKeys": []
+    },
+    {
+      "kind": "createTable",
+      "table": "_user_setting_defs",
+      "columns": [
+        {
+          "name": "name",
+          "type": "text"
+        },
+        {
+          "name": "label",
+          "type": "text"
+        },
+        {
+          "name": "type",
+          "type": "text"
+        },
+        {
+          "name": "options_json",
+          "type": "text",
+          "default": "[]"
+        },
+        {
+          "name": "default_json",
+          "type": "text",
+          "default": "null"
+        }
+      ],
+      "primaryKey": [
+        "name"
+      ],
+      "foreignKeys": []
+    },
+    {
+      "kind": "createTable",
+      "table": "_user_setting_values",
+      "columns": [
+        {
+          "name": "user_id",
+          "type": "bigint"
+        },
+        {
+          "name": "name",
+          "type": "text"
+        },
+        {
+          "name": "value_json",
+          "type": "text"
+        }
+      ],
+      "primaryKey": [
+        "user_id",
+        "name"
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "name"
+          ],
+          "table": "_user_setting_defs",
+          "referencedColumns": [
+            "name"
+          ],
+          "onDelete": "CASCADE"
+        },
+        {
+          "columns": [
+            "user_id"
+          ],
+          "table": "_users",
+          "referencedColumns": [
+            "id"
+          ],
+          "onDelete": "CASCADE"
+        }
+      ]
+    }
+  ],
+  "signatures": [
+    {
+      "table": "_applications",
+      "sql": "CREATE TABLE _applications(id TEXT PRIMARY KEY,label TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL)"
+    },
+    {
+      "table": "_tables",
+      "sql": "CREATE TABLE _tables(name TEXT PRIMARY KEY,label TEXT NOT NULL, source_kind TEXT NOT NULL DEFAULT 'INTERNAL_DATABASE', source_id TEXT, owner_app_id TEXT NOT NULL DEFAULT 'default', create_if TEXT NOT NULL DEFAULT '', create_error TEXT NOT NULL DEFAULT '', realtime_enabled INTEGER NOT NULL DEFAULT 0)"
+    },
+    {
+      "table": "_columns",
+      "sql": "CREATE TABLE _columns(\n      id INTEGER PRIMARY KEY AUTOINCREMENT,\n      table_name TEXT NOT NULL REFERENCES _tables(name) ON DELETE CASCADE,\n      name TEXT NOT NULL,label TEXT NOT NULL,type TEXT NOT NULL,\n      options TEXT,ref_table TEXT,required INTEGER DEFAULT 0,pos INTEGER DEFAULT 0, part_invalid_value_error TEXT, invalid_value_error TEXT, auto_number_json TEXT, scan_enabled INTEGER NOT NULL DEFAULT 0, related_required INTEGER NOT NULL DEFAULT 0, ref_delete_cascade INTEGER NOT NULL DEFAULT 0, ref_allow_add INTEGER NOT NULL DEFAULT 0, input_mode TEXT, button_limit INTEGER, is_virtual INTEGER NOT NULL DEFAULT 0, virtual_expr TEXT, default_expr TEXT, show_if TEXT, valid_if TEXT, required_if TEXT, editable_if TEXT, is_key INTEGER NOT NULL DEFAULT 0, is_label INTEGER NOT NULL DEFAULT 0, list_limit INTEGER NOT NULL DEFAULT 5, is_editable INTEGER NOT NULL DEFAULT 1, is_unique INTEGER NOT NULL DEFAULT 0, image_path TEXT, file_path TEXT, gps_auto INTEGER NOT NULL DEFAULT 0, max_length INTEGER NOT NULL DEFAULT 0, is_part_of INTEGER NOT NULL DEFAULT 0, part_show_if TEXT, part_add_if TEXT, part_valid_if TEXT, reset_on_edit INTEGER NOT NULL DEFAULT 0, reset_columns_json TEXT NOT NULL DEFAULT '[]',\n      UNIQUE(table_name,name))"
+    },
+    {
+      "table": "_slices",
+      "sql": "CREATE TABLE _slices(name TEXT PRIMARY KEY,label TEXT NOT NULL,table_name TEXT NOT NULL REFERENCES _tables(name) ON DELETE CASCADE,filter_expr TEXT NOT NULL DEFAULT 'TRUE',columns_json TEXT NOT NULL DEFAULT '[]')"
+    },
+    {
+      "table": "_views",
+      "sql": "CREATE TABLE _views(name TEXT PRIMARY KEY,label TEXT NOT NULL,table_name TEXT REFERENCES _tables(name) ON DELETE CASCADE,kind TEXT NOT NULL,position TEXT NOT NULL,pos INTEGER NOT NULL DEFAULT 0,columns_json TEXT NOT NULL DEFAULT '[]',sort_column TEXT NOT NULL DEFAULT 'id',sort_dir TEXT NOT NULL DEFAULT 'desc', icon TEXT NOT NULL DEFAULT '', group_column TEXT NOT NULL DEFAULT '', group_dir TEXT NOT NULL DEFAULT 'asc', menu_group TEXT NOT NULL DEFAULT '', show_if TEXT NOT NULL DEFAULT '', display_json TEXT NOT NULL DEFAULT '{}', inline_ref TEXT NOT NULL DEFAULT '', slice_name TEXT REFERENCES _slices(name), system_generated INTEGER NOT NULL DEFAULT 0)"
+    },
+    {
+      "table": "_actions",
+      "sql": "CREATE TABLE _actions(name TEXT PRIMARY KEY,label TEXT NOT NULL,table_name TEXT NOT NULL REFERENCES _tables(name) ON DELETE CASCADE,kind TEXT NOT NULL,condition_expr TEXT NOT NULL DEFAULT 'TRUE',values_json TEXT NOT NULL DEFAULT '{}',confirmation TEXT NOT NULL DEFAULT '', config_json TEXT NOT NULL DEFAULT '{}', appearance_json TEXT NOT NULL DEFAULT '{}')"
+    },
+    {
+      "table": "_app_settings",
+      "sql": "CREATE TABLE _app_settings(id INTEGER PRIMARY KEY CHECK(id=1),name TEXT NOT NULL,icon TEXT NOT NULL,color TEXT NOT NULL,mode TEXT NOT NULL, list_card_templates_json TEXT NOT NULL DEFAULT '[]', image_allow_gallery INTEGER NOT NULL DEFAULT 1, header_json TEXT NOT NULL DEFAULT '{}', navigation_json TEXT NOT NULL DEFAULT '{}', icon_image TEXT NOT NULL DEFAULT '', home_view TEXT NOT NULL DEFAULT '', image_max_edge INTEGER NOT NULL DEFAULT 0, image_quality INTEGER NOT NULL DEFAULT 85, image_format TEXT NOT NULL DEFAULT 'original', image_max_mb REAL NOT NULL DEFAULT 5, image_storage TEXT NOT NULL DEFAULT 'database', image_folder TEXT NOT NULL DEFAULT 'images', display_defaults_json TEXT NOT NULL DEFAULT '{}', font TEXT NOT NULL DEFAULT 'sarabun', font_weight INTEGER NOT NULL DEFAULT 400, font_size INTEGER NOT NULL DEFAULT 14, loading_style TEXT NOT NULL DEFAULT 'text', loading_text TEXT NOT NULL DEFAULT 'กำลังโหลด…', custom_color TEXT NOT NULL DEFAULT '#2563EB', list_reference_version INTEGER NOT NULL DEFAULT 0)"
+    },
+    {
+      "table": "_application_datasets",
+      "sql": "CREATE TABLE _application_datasets(app_id TEXT NOT NULL REFERENCES _applications(id) ON DELETE CASCADE,table_name TEXT NOT NULL REFERENCES _tables(name) ON DELETE CASCADE,can_read INTEGER NOT NULL DEFAULT 1,can_create INTEGER NOT NULL DEFAULT 0,can_update INTEGER NOT NULL DEFAULT 0,can_delete INTEGER NOT NULL DEFAULT 0,can_export INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(app_id,table_name))"
+    },
+    {
+      "table": "_application_roles",
+      "sql": "CREATE TABLE _application_roles(app_id TEXT NOT NULL REFERENCES _applications(id) ON DELETE CASCADE,role_name TEXT NOT NULL REFERENCES _roles(name) ON DELETE CASCADE,can_use INTEGER NOT NULL DEFAULT 0,builder INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(app_id,role_name))"
+    },
+    {
+      "table": "_application_local_roles",
+      "sql": "CREATE TABLE _application_local_roles(app_id TEXT NOT NULL REFERENCES _applications(id) ON DELETE CASCADE,name TEXT NOT NULL,label TEXT NOT NULL COLLATE NOCASE,auto_grant INTEGER NOT NULL DEFAULT 0 CHECK(auto_grant IN (0,1)),PRIMARY KEY(app_id,name),UNIQUE(app_id,label))"
+    },
+    {
+      "table": "_application_members",
+      "sql": "CREATE TABLE _application_members(app_id TEXT NOT NULL REFERENCES _applications(id) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES _users(id) ON DELETE CASCADE,role_name TEXT,can_use INTEGER NOT NULL DEFAULT 0 CHECK(can_use IN (0,1)),PRIMARY KEY(app_id,user_id),FOREIGN KEY(app_id,role_name) REFERENCES _application_local_roles(app_id,name) ON DELETE RESTRICT,CHECK(can_use=0 OR role_name IS NOT NULL))"
+    },
+    {
+      "table": "_application_role_tables",
+      "sql": "CREATE TABLE _application_role_tables(app_id TEXT NOT NULL,role_name TEXT NOT NULL,table_name TEXT NOT NULL REFERENCES _tables(name) ON DELETE CASCADE,can_read INTEGER NOT NULL DEFAULT 0,can_create INTEGER NOT NULL DEFAULT 0,can_update INTEGER NOT NULL DEFAULT 0,can_delete INTEGER NOT NULL DEFAULT 0,can_export INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(app_id,role_name,table_name),FOREIGN KEY(app_id,role_name) REFERENCES _application_local_roles(app_id,name) ON DELETE CASCADE)"
+    },
+    {
+      "table": "_application_role_actions",
+      "sql": "CREATE TABLE _application_role_actions(app_id TEXT NOT NULL,role_name TEXT NOT NULL,action_name TEXT NOT NULL,PRIMARY KEY(app_id,role_name,action_name),FOREIGN KEY(app_id,role_name) REFERENCES _application_local_roles(app_id,name) ON DELETE CASCADE)"
+    },
+    {
+      "table": "_application_role_rows",
+      "sql": "CREATE TABLE _application_role_rows(app_id TEXT NOT NULL,role_name TEXT NOT NULL,table_name TEXT NOT NULL REFERENCES _tables(name) ON DELETE CASCADE,operation TEXT NOT NULL CHECK(operation IN ('read','create','update','delete')),expression TEXT NOT NULL,PRIMARY KEY(app_id,role_name,table_name,operation),FOREIGN KEY(app_id,role_name) REFERENCES _application_local_roles(app_id,name) ON DELETE CASCADE)"
+    },
+    {
+      "table": "_builder_security",
+      "sql": "CREATE TABLE _builder_security(id INTEGER PRIMARY KEY CHECK(id=1),separated INTEGER NOT NULL DEFAULT 0 CHECK(separated IN (0,1)))"
+    },
+    {
+      "table": "_application_builders",
+      "sql": "CREATE TABLE _application_builders(app_id TEXT NOT NULL REFERENCES _applications(id) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES _users(id) ON DELETE CASCADE,PRIMARY KEY(app_id,user_id))"
+    },
+    {
+      "table": "_role_tables",
+      "sql": "CREATE TABLE _role_tables(role_name TEXT NOT NULL REFERENCES _roles(name) ON DELETE CASCADE,table_name TEXT NOT NULL REFERENCES _tables(name) ON DELETE CASCADE,can_read INTEGER NOT NULL DEFAULT 0,can_create INTEGER NOT NULL DEFAULT 0,can_update INTEGER NOT NULL DEFAULT 0,can_delete INTEGER NOT NULL DEFAULT 0,can_export INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(role_name,table_name))"
+    },
+    {
+      "table": "_role_actions",
+      "sql": "CREATE TABLE _role_actions(role_name TEXT NOT NULL REFERENCES _roles(name) ON DELETE CASCADE,action_name TEXT NOT NULL REFERENCES _actions(name) ON DELETE CASCADE,PRIMARY KEY(role_name,action_name))"
+    },
+    {
+      "table": "_role_row_rules",
+      "sql": "CREATE TABLE _role_row_rules(role_name TEXT NOT NULL REFERENCES _roles(name) ON DELETE CASCADE,table_name TEXT NOT NULL REFERENCES _tables(name) ON DELETE CASCADE,operation TEXT NOT NULL,expression TEXT NOT NULL,PRIMARY KEY(role_name,table_name,operation))"
+    },
+    {
+      "table": "_audit_log",
+      "sql": "CREATE TABLE _audit_log(event_id TEXT PRIMARY KEY,request_id TEXT NOT NULL,occurred_at INTEGER NOT NULL,actor_id INTEGER NOT NULL,actor_name TEXT NOT NULL,actor_email TEXT NOT NULL,actor_role TEXT NOT NULL,category TEXT NOT NULL,entity_type TEXT NOT NULL,entity_key TEXT NOT NULL,entity_label TEXT NOT NULL,operation TEXT NOT NULL,source TEXT NOT NULL,changes_json TEXT NOT NULL)"
+    },
+    {
+      "table": "_release_data_versions",
+      "sql": "CREATE TABLE _release_data_versions(table_name TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0)"
+    },
+    {
+      "table": "_table_overlays",
+      "sql": "CREATE TABLE _table_overlays(table_name TEXT PRIMARY KEY REFERENCES _tables(name) ON DELETE CASCADE,config_json TEXT NOT NULL)"
+    },
+    {
+      "table": "_pdf_templates",
+      "sql": "CREATE TABLE _pdf_templates(name TEXT PRIMARY KEY,label TEXT NOT NULL,table_name TEXT NOT NULL REFERENCES _tables(name),config_json TEXT NOT NULL)"
+    },
+    {
+      "table": "_automations",
+      "sql": "CREATE TABLE _automations(name TEXT PRIMARY KEY,label TEXT NOT NULL,table_name TEXT NOT NULL REFERENCES _tables(name),enabled INTEGER NOT NULL DEFAULT 0,event TEXT NOT NULL,config_json TEXT NOT NULL,owner_id INTEGER NOT NULL,next_run_at INTEGER NOT NULL DEFAULT 0)"
+    },
+    {
+      "table": "_automation_jobs",
+      "sql": "CREATE TABLE _automation_jobs(id TEXT PRIMARY KEY,automation_name TEXT NOT NULL,label TEXT NOT NULL,table_name TEXT NOT NULL,row_id INTEGER NOT NULL,actor_id INTEGER NOT NULL,event TEXT NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,next_step INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,config_json TEXT NOT NULL,row_json TEXT NOT NULL,outputs_json TEXT NOT NULL DEFAULT '[]',error TEXT NOT NULL DEFAULT '',UNIQUE(automation_name,event,id))"
+    },
+    {
+      "table": "_app_versions",
+      "sql": "CREATE TABLE _app_versions(id TEXT PRIMARY KEY,owner INTEGER NOT NULL,label TEXT NOT NULL,created_at INTEGER NOT NULL,config_json TEXT NOT NULL,before_json TEXT NOT NULL)"
+    },
+    {
+      "table": "_user_setting_defs",
+      "sql": "CREATE TABLE _user_setting_defs(name TEXT PRIMARY KEY,label TEXT NOT NULL,type TEXT NOT NULL,options_json TEXT NOT NULL DEFAULT '[]',default_json TEXT NOT NULL DEFAULT 'null')"
+    },
+    {
+      "table": "_user_setting_values",
+      "sql": "CREATE TABLE _user_setting_values(user_id INTEGER NOT NULL REFERENCES _users(id) ON DELETE CASCADE,name TEXT NOT NULL REFERENCES _user_setting_defs(name) ON DELETE CASCADE,value_json TEXT NOT NULL,PRIMARY KEY(user_id,name))"
+    }
+  ]
+}

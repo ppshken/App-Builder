@@ -1,3 +1,4 @@
+import {getSystemRuntime,isUniversalPostgresRuntime} from '@/lib/system-runtime';
 import {assertRowAllowed} from "@/lib/row-access";
 import {AuthError} from "@/lib/auth";
 import {errorStatus} from "@/lib/api";
@@ -17,4 +18,6 @@ async function handlePOST(req:Request,{params}:{params:{table:string}}){try{
  return NextResponse.json({errors});
  }catch(e){return bad(errorMessage(e),errorStatus(e));}}
 
-export const POST = withAuth(handlePOST);
+const legacyPOST = withAuth(handlePOST);
+
+export async function POST(req: Request, ctx: { params: Promise<{ table: string }> }) { if (isUniversalPostgresRuntime()) { const { table } = await ctx.params; return (await getSystemRuntime()).tools.dataValidate(req, table); } return legacyPOST(req, ctx as never); }

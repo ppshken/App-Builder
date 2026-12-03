@@ -47,3 +47,6 @@ out/
 
 .backup-management/
 .raw-data-jobs/
+
+# Runtime user media, attachments, backups, pgAdmin state, and Postgres TLS keys
+/data/
