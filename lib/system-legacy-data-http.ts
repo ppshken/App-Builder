@@ -307,7 +307,7 @@ async function loadVisibleRows(
   table:string,
   columns:Column[],
   limit=1000,
-  opts?:{filters?:DatabaseFilter[];onlyVirtuals?:Iterable<string>;skipRefLabels?:boolean},
+  opts?:{filters?:DatabaseFilter[];onlyVirtuals?:Iterable<string>;skipRefLabels?:boolean;ascending?:boolean},
 ){
   const physical=columns.filter(c=>!c.is_virtual);
   const rawRows=(await session.execute({
@@ -316,7 +316,7 @@ async function loadVisibleRows(
     columns:['id',...physical.map(c=>c.name)],
     textColumns:['id',...physical.filter(c=>['ref','user'].includes(c.type)).map(c=>c.name)],
     ...(opts?.filters?.length?{filters:opts.filters}:{}),
-    order:[{column:'id',descending:true}],
+    order:[{column:'id',descending:!opts?.ascending}],
     limit:Math.min(1000,Math.max(1,limit)),
   })).rows;
   const readRule=context.access.owner||context.access.builder?'':context.access.rowRules?.[table+':read'];
@@ -1206,7 +1206,7 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
         const cursor=Math.max(0,Number(body.cursor??body.offset??0));
         const selectedIds=Array.isArray(body.selectedIds)?new Set(body.selectedIds.map(v=>String(v))):new Set<string>();
         const selectedOnly=Boolean(body.selectedOnly);
-        const allowedSet=Array.isArray(body.allowedIds)?new Set(body.allowedIds.map(v=>String(v))):null;
+        const allowedList=Array.isArray(body.allowedIds)?[...new Set(body.allowedIds.map(v=>String(v)))]:null;
 
         const data=await database.transaction(async session=>{
           const {columns}=await systemManagedTableColumns(session,context.application.id,table);
@@ -1215,19 +1215,34 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
           const labelVirtualNeeds=[...(labelCol?[labelCol]:[]),...(imageCol?[imageCol]:[])];
           const allRows:Record<string,unknown>[]=[];
           if(!selectedOnly){
-            const maxScan=q?5000:1000;
-            let beforeId:number|undefined;
-            while(allRows.length<maxScan){
-              const batch=await loadVisibleRows(session,context,table,columns,Math.min(1000,maxScan-allRows.length),{
-                ...(beforeId!==undefined?{filters:[{column:'id',operator:'lt',value:beforeId}]}:{}),
-                onlyVirtuals:labelVirtualNeeds,
-                skipRefLabels:true,
-              });
-              if(!batch.length)break;
-              allRows.push(...batch);
-              if(batch.length<1000)break;
-              beforeId=Number(batch[batch.length-1].id);
-              if(!Number.isSafeInteger(beforeId)||beforeId<=1)break;
+            if(allowedList!==null){
+              const numericAllowed=allowedList.map(Number).filter(n=>Number.isSafeInteger(n)&&n>0);
+              for(let i=0;i<numericAllowed.length;i+=500){
+                const chunk=numericAllowed.slice(i,i+500);
+                const batch=await loadVisibleRows(session,context,table,columns,chunk.length,{
+                  filters:[{column:'id',operator:'in',values:chunk}],
+                  onlyVirtuals:labelVirtualNeeds,
+                  skipRefLabels:true,
+                  ascending:true,
+                });
+                allRows.push(...batch);
+              }
+            }else{
+              const maxScan=q?5000:1000;
+              let afterId:number|undefined;
+              while(allRows.length<maxScan){
+                const batch=await loadVisibleRows(session,context,table,columns,Math.min(1000,maxScan-allRows.length),{
+                  ...(afterId!==undefined?{filters:[{column:'id',operator:'gt',value:afterId}]}:{}),
+                  onlyVirtuals:labelVirtualNeeds,
+                  skipRefLabels:true,
+                  ascending:true,
+                });
+                if(!batch.length)break;
+                allRows.push(...batch);
+                if(batch.length<1000)break;
+                afterId=Number(batch[batch.length-1].id);
+                if(!Number.isSafeInteger(afterId)||afterId<1)break;
+              }
             }
           }
           const mapped=allRows.map(row=>({
@@ -1243,6 +1258,7 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
               filters:[{column:'id',operator:'in',values:missingSelectedIds.slice(0,200)}],
               onlyVirtuals:labelVirtualNeeds,
               skipRefLabels:true,
+              ascending:true,
             });
             for(const r of fetchedRows){
               const lbl=String(labelCol&&r[labelCol]!=null?r[labelCol]:r.id);
@@ -1253,10 +1269,10 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
           if(selectedOnly){
             return {rows:[],selected,nextCursor:null,items:[],total:0,has_more:false};
           }
-          const filtered=mapped.filter(item=>{
-            if(allowedSet&&!allowedSet.has(String(item.id)))return false;
-            return !q||item.__label.toLowerCase().includes(q)||String(item.id)===q;
-          });
+          const ordered=allowedList!==null
+            ? allowedList.map(id=>mappedById.get(id)).filter((item):item is NonNullable<typeof item>=>Boolean(item))
+            : mapped;
+          const filtered=ordered.filter(item=>!q||item.__label.toLowerCase().includes(q)||String(item.id)===q);
           const pageRows=filtered.slice(cursor,cursor+limit);
           const hasMore=cursor+limit<filtered.length;
           return {
@@ -1345,7 +1361,7 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
               });
             }
           }else{
-            visible=await loadVisibleRows(session,context,table,columns,1000,{onlyVirtuals:neededListVirtuals});
+            visible=await loadVisibleRows(session,context,table,columns,1000,{onlyVirtuals:neededListVirtuals,ascending:true});
           }
 
           const keySet=Array.isArray(keys)?new Set(keys.map(k=>String(k))):null;
