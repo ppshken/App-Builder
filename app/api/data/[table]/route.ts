@@ -151,6 +151,10 @@ export async function PUT(req: Request, ctx: { params: Promise<{ table: string }
   if (isUniversalPostgresRuntime()) { const { table } = await ctx.params; return (await getSystemRuntime()).legacyData.putData(req, table); }
   return legacyPUT(req, ctx as never);
 }
+export async function PATCH(req: Request, ctx: { params: Promise<{ table: string }> }) {
+  if (isUniversalPostgresRuntime()) { const { table } = await ctx.params; return (await getSystemRuntime()).legacyData.patchData(req, table); }
+  return bad("Bulk Edit รองรับเฉพาะโหมด PostgreSQL Runtime", 501);
+}
 export async function DELETE(req: Request, ctx: { params: Promise<{ table: string }> }) {
   if (isUniversalPostgresRuntime()) { const { table } = await ctx.params; return (await getSystemRuntime()).legacyData.deleteData(req, table); }
   return legacyDELETE(req, ctx as never);

@@ -1,0 +1,469 @@
+"use client";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { tableAccess } from "@/lib/access";
+import type { Column } from "@/lib/columns";
+import { rowHighlightFor } from "@/lib/data-decoration";
+import { clearRuntimeCache } from "@/lib/runtime-cache";
+import { displaySettings } from "@/lib/view-display";
+import { tableFormView, type AppView } from "@/lib/views";
+import { useAuth } from "./AuthProvider";
+import { useAppSettings } from "./AppSettingsProvider";
+import AppLoading from "./AppLoading";
+import DecoratedValue from "./DecoratedValue";
+import Icon from "./Icon";
+import useRealtimeRevision from "./useRealtimeRevision";
+import ViewNotice from "./ViewNotice";
+
+type Props = {
+  table: string;
+  runtimeView?: AppView;
+  views: AppView[];
+  previewEmail?: string;
+  dataRevision?: number;
+  realtimeActive?: boolean;
+  dashboardSearch?: string;
+  onOpenReference?: (table: string, id: number, kind?: "detail" | "form", source?: AppView) => void;
+  onNavigate?: (view: AppView, id?: number, values?: Record<string, unknown>, source?: AppView) => void;
+  onDataChange?: () => void;
+  onReady?: () => void;
+};
+
+type TableMeta = {
+  name: string;
+  label: string;
+  columns: Column[];
+};
+
+const EMPTY_LANE_KEY = "__empty__";
+
+export default function RuntimeKanban({
+  table,
+  runtimeView,
+  views,
+  previewEmail = "",
+  dataRevision = 0,
+  realtimeActive = true,
+  dashboardSearch,
+  onOpenReference,
+  onNavigate,
+  onDataChange,
+  onReady,
+}: Props) {
+  const { access, application, expressionUser } = useAuth();
+  const { settings } = useAppSettings();
+  const rights = tableAccess(access, table);
+  const realtimeRevision = useRealtimeRevision(table, realtimeActive);
+
+  const [meta, setMeta] = useState<TableMeta | null>(null);
+  const [rows, setRows] = useState<Record<string, any>[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [search, setSearch] = useState("");
+  const [dragRowId, setDragRowId] = useState<number | null>(null);
+  const [dragOverLane, setDragOverLane] = useState<string>("");
+  const [movingId, setMovingId] = useState<number | null>(null);
+  const [localRev, setLocalRev] = useState(0);
+
+  const d = useMemo(
+    () => displaySettings(runtimeView?.display, settings.display_defaults.kanban),
+    [runtimeView?.display, settings.display_defaults.kanban]
+  );
+
+  const exprOptions = useMemo(
+    () => ({
+      ...expressionUser,
+      userEmail: previewEmail,
+    }),
+    [previewEmail, expressionUser]
+  );
+
+  useEffect(() => {
+    if (!table) return;
+    let active = true;
+    const controller = new AbortController();
+    const hdrs: Record<string, string> = { "x-nocode-app": application, "x-nocode-route-app": application };
+
+    const p = new URLSearchParams({ page: "1", page_size: "250" });
+    if (runtimeView?.slice_name) p.set("slice", runtimeView.slice_name);
+    if (runtimeView?.sort_column) {
+      p.set("sort", runtimeView.sort_column);
+      p.set("dir", runtimeView.sort_dir || "desc");
+    }
+    if (previewEmail) p.set("as", previewEmail);
+    if (application && application !== "default") p.set("app", application);
+
+    const safeJson = async (r: Response) => {
+      const txt = await r.text();
+      if (!txt) return {};
+      try { return JSON.parse(txt); } catch { return { error: `HTTP ${r.status}` }; }
+    };
+
+    setLoading((prev) => prev || rows.length === 0);
+    Promise.all([
+      fetch(`/api/tables${application && application !== "default" ? "?app=" + encodeURIComponent(application) : ""}`, {
+        signal: controller.signal,
+        headers: hdrs,
+      }).then(async (r) => {
+        const j = await safeJson(r);
+        if (!r.ok) throw new Error(j.error || "โหลดโครงสร้างตารางไม่สำเร็จ");
+        const found = Array.isArray(j) ? (j as TableMeta[]).find((t) => t.name === table) : null;
+        if (!found) throw new Error(`ไม่พบตาราง ${table}`);
+        return found;
+      }),
+      fetch(`/api/data/${encodeURIComponent(table)}?${p.toString()}`, {
+        signal: controller.signal,
+        headers: hdrs,
+        cache: "no-store",
+      }).then(async (r) => {
+        const j = await safeJson(r);
+        if (!r.ok) throw new Error(j.error || "โหลดข้อมูล Kanban ไม่สำเร็จ");
+        return Array.isArray(j.rows) ? j.rows : Array.isArray(j) ? j : [];
+      }),
+    ])
+      .then(([tblMeta, dataRows]) => {
+        if (!active) return;
+        setMeta(tblMeta);
+        setRows(dataRows);
+        setError("");
+        setLoading(false);
+        onReady?.();
+      })
+      .catch((e) => {
+        if (!active || controller.signal.aborted) return;
+        setError(e instanceof Error ? e.message : "โหลดข้อมูลไม่สำเร็จ");
+        setLoading(false);
+        onReady?.();
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [table, runtimeView?.slice_name, runtimeView?.sort_column, runtimeView?.sort_dir, previewEmail, application, dataRevision, realtimeRevision, localRev]);
+
+  const kanbanCol = useMemo(() => {
+    if (!meta) return undefined;
+    if (d.kanban_column) return meta.columns.find((c) => c.name === d.kanban_column);
+    return meta.columns.find((c) => !c.is_virtual && c.type === "enum") || meta.columns.find((c) => !c.is_virtual);
+  }, [meta, d.kanban_column]);
+
+  const titleCol = useMemo(() => {
+    if (!meta) return undefined;
+    if (d.kanban_title) return meta.columns.find((c) => c.name === d.kanban_title);
+    return meta.columns.find((c) => c.is_label && c.type !== "image") || meta.columns[0];
+  }, [meta, d.kanban_title]);
+
+  const subtitleCol = useMemo(() => {
+    if (!meta || !d.kanban_subtitle) return undefined;
+    return meta.columns.find((c) => c.name === d.kanban_subtitle);
+  }, [meta, d.kanban_subtitle]);
+
+  const sumCol = useMemo(() => {
+    if (!meta || !d.kanban_sum_column) return undefined;
+    return meta.columns.find((c) => c.name === d.kanban_sum_column);
+  }, [meta, d.kanban_sum_column]);
+
+  const extraCols = useMemo(() => {
+    if (!meta) return [];
+    const skip = new Set([kanbanCol?.name, titleCol?.name, subtitleCol?.name].filter(Boolean));
+    const configured = runtimeView?.columns?.length
+      ? runtimeView.columns.map((n) => meta.columns.find((c) => c.name === n)).filter((c): c is Column => !!c)
+      : meta.columns;
+    return configured.filter((c) => !skip.has(c.name) && c.type !== "image").slice(0, 3);
+  }, [meta, runtimeView?.columns, kanbanCol, titleCol, subtitleCol]);
+
+  const term = (dashboardSearch ?? search).trim().toLocaleLowerCase();
+  const filteredRows = useMemo(() => {
+    if (!term) return rows;
+    return rows.filter((row) =>
+      Object.entries(row).some(([k, v]) => !k.startsWith("__") && v != null && String(v).toLocaleLowerCase().includes(term))
+    );
+  }, [rows, term]);
+
+  // Build ordered lanes
+  const lanes = useMemo(() => {
+    const colName = kanbanCol?.name || "";
+    const configuredLanes = (d.kanban_lanes || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const enumLanes =
+      !configuredLanes.length && kanbanCol?.options
+        ? String(kanbanCol.options)
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+    const seedOrder = configuredLanes.length ? configuredLanes : enumLanes;
+    const bucketMap = new Map<string, { key: string; value: string; label: string; rows: Record<string, any>[] }>();
+
+    for (const val of seedOrder) {
+      bucketMap.set(val, { key: val, value: val, label: val, rows: [] });
+    }
+
+    for (const row of filteredRows) {
+      const raw = colName ? row[colName] : "";
+      const isBlank = raw == null || String(raw).trim() === "";
+      const key = isBlank ? EMPTY_LANE_KEY : String(raw);
+      const label = isBlank ? "ไม่ระบุสถานะ" : String(row[`${colName}__label`] || raw);
+      if (!bucketMap.has(key)) {
+        bucketMap.set(key, { key, value: isBlank ? "" : String(raw), label, rows: [] });
+      }
+      bucketMap.get(key)!.rows.push(row);
+    }
+
+    return Array.from(bucketMap.values());
+  }, [filteredRows, kanbanCol, d.kanban_lanes]);
+
+  const canDrag =
+    d.kanban_allow_drag !== false &&
+    rights.update &&
+    !!kanbanCol &&
+    !kanbanCol.is_virtual &&
+    kanbanCol.is_editable !== false &&
+    kanbanCol.is_editable !== 0;
+
+  async function moveCardToLane(rowId: number, targetLaneValue: string, targetLaneLabel: string) {
+    if (!kanbanCol || !canDrag) return;
+    const row = rows.find((r) => Number(r.id) === rowId);
+    if (!row) return;
+    if (row.__permissions?.update === false) {
+      setError("คุณไม่มีสิทธิ์แก้ไขรายการนี้");
+      return;
+    }
+    const currentVal = row[kanbanCol.name] == null ? "" : String(row[kanbanCol.name]);
+    if (currentVal === targetLaneValue) return;
+
+    const prevRows = rows;
+    setMovingId(rowId);
+    setError("");
+    setNotice("");
+
+    // Optimistic update
+    setRows((old) =>
+      old.map((r) =>
+        Number(r.id) === rowId
+          ? {
+              ...r,
+              [kanbanCol.name]: targetLaneValue,
+              ...(kanbanCol.type === "ref" ? { [`${kanbanCol.name}__label`]: targetLaneLabel } : {}),
+            }
+          : r
+      )
+    );
+
+    try {
+      const hdrs: Record<string, string> = {
+        "Content-Type": "application/json",
+        "x-nocode-app": application,
+        "x-nocode-route-app": application,
+      };
+      const payload: Record<string, unknown> = {
+        [kanbanCol.name]: targetLaneValue,
+        ...(row.__version ? { __version: row.__version } : {}),
+      };
+      const qs = new URLSearchParams({ id: String(rowId) });
+      if (application && application !== "default") qs.set("app", application);
+      const resp = await fetch(`/api/data/${encodeURIComponent(table)}?${qs.toString()}`, {
+        method: "PUT",
+        headers: hdrs,
+        body: JSON.stringify(payload),
+      });
+      const j = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(j.error || "อัปเดตสถานะไม่สำเร็จ");
+      clearRuntimeCache("data");
+      setNotice(`ย้าย "${row.__label || "#" + rowId}" ไปยัง "${targetLaneLabel}" แล้ว`);
+      onDataChange?.();
+      setLocalRev((n) => n + 1);
+    } catch (e) {
+      setRows(prevRows);
+      setError(e instanceof Error ? e.message : "อัปเดตสถานะไม่สำเร็จ");
+    } finally {
+      setMovingId(null);
+    }
+  }
+
+  function addInLane(laneValue: string) {
+    if (!onNavigate || !kanbanCol) return;
+    const formView = tableFormView(views, table, [], runtimeView?.slice_name);
+    if (!formView) {
+      setError("ยังไม่มี View ฟอร์มสำหรับเพิ่มข้อมูลของตารางนี้");
+      return;
+    }
+    onNavigate(formView, undefined, laneValue ? { [kanbanCol.name]: laneValue } : undefined, runtimeView);
+  }
+
+  function renderFieldVal(col: Column, row: Record<string, any>) {
+    const raw = row[`${col.name}__label`] ?? row[col.name];
+    const text = raw == null || raw === "" ? "—" : Array.isArray(raw) ? raw.join(", ") : String(raw);
+    const styleCfg = d.data_styles?.[col.name] || (col.type === "ref" ? row[`${col.name}__decoration`] : undefined);
+    return (
+      <DecoratedValue column={col.name} row={row} config={styleCfg} options={exprOptions}>
+        {text}
+      </DecoratedValue>
+    );
+  }
+
+  if (loading && !meta) return <AppLoading />;
+
+  return (
+    <div className="runtime-content runtime-kind-kanban">
+      <div>
+        <section className="panel data-panel" aria-label={runtimeView?.label || "กระดานคัมบัง"}>
+          <div className="runtime-search-controls">
+            {dashboardSearch === undefined && (
+              <div className="data-toolbar">
+                <div className="search-box">
+                  <Icon name="search" />
+                  <input
+                    aria-label="ค้นหาข้อมูล"
+                    placeholder="ค้นหาข้อมูล…"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+          <div className="data-caption">
+            <span>{filteredRows.length} รายการ · {lanes.length} สถานะ</span>
+            <span>{canDrag ? "ลากการ์ดข้ามคอลัมน์เพื่อเปลี่ยนสถานะ" : "คลิกการ์ดเพื่อดูรายละเอียด"}</span>
+          </div>
+          <div className="data-records-scroll">
+            <div className="special-view-body">
+
+      {error && <ViewNotice status="error">{error}</ViewNotice>}
+      {notice && <ViewNotice status="success">{notice}</ViewNotice>}
+
+      {!kanbanCol ? (
+        <div className="empty-state">
+          <h2>ยังไม่ได้เลือกคอลัมน์แบ่งสถานะ</h2>
+          <p>ไปที่หน้า View → แท็บการแสดงผล แล้วเลือกคอลัมน์สถานะสำหรับ Kanban</p>
+        </div>
+      ) : (
+        <div className="kanban-board" role="region" aria-label="คอลัมน์สถานะ Kanban">
+          {lanes.map((lane) => {
+            const laneSum = sumCol
+              ? lane.rows.reduce((acc, r) => acc + (Number(r[sumCol.name]) || 0), 0)
+              : null;
+            const isOver = dragOverLane === lane.key && dragRowId !== null;
+            return (
+              <div
+                key={lane.key}
+                className={`kanban-lane ${isOver ? "is-drag-over" : ""}`}
+                onDragOver={(e) => {
+                  if (!canDrag) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                  if (dragOverLane !== lane.key) setDragOverLane(lane.key);
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                    setDragOverLane((prev) => (prev === lane.key ? "" : prev));
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragOverLane("");
+                  const idNum = Number(e.dataTransfer.getData("text/plain") || dragRowId);
+                  setDragRowId(null);
+                  if (Number.isSafeInteger(idNum) && idNum > 0) {
+                    void moveCardToLane(idNum, lane.value, lane.label);
+                  }
+                }}
+              >
+                <header className="kanban-lane-header">
+                  <div className="kanban-lane-title-row">
+                    <h3>{lane.label}</h3>
+                    <span className="badge kanban-lane-count">{lane.rows.length}</span>
+                  </div>
+                  <div className="kanban-lane-sub">
+                    {laneSum !== null && sumCol && (
+                      <small>
+                        {sumCol.label}: <strong>{laneSum.toLocaleString()}</strong>
+                      </small>
+                    )}
+                    {rights.create && (
+                      <button
+                        type="button"
+                        className="kanban-lane-add"
+                        title={`เพิ่มรายการใน "${lane.label}"`}
+                        onClick={() => addInLane(lane.value)}
+                      >
+                        <Icon name="plus" width="13" height="13" />
+                      </button>
+                    )}
+                  </div>
+                </header>
+
+                <div className="kanban-lane-body">
+                  {lane.rows.length === 0 ? (
+                    <div className="kanban-lane-empty">ไม่มีรายการ</div>
+                  ) : (
+                    lane.rows.map((row) => {
+                      const hl = rowHighlightFor(row, d.data_styles, exprOptions);
+                      const cardStyle: CSSProperties | undefined =
+                        hl.background || hl.accent
+                          ? {
+                              ...(hl.background ? { background: hl.background } : {}),
+                              ...(hl.accent ? { boxShadow: `inset 4px 0 0 ${hl.accent}` } : {}),
+                            }
+                          : undefined;
+                      const rowDraggable = canDrag && row.__permissions?.update !== false && movingId !== Number(row.id);
+
+                      return (
+                        <article
+                          key={row.id}
+                          draggable={rowDraggable}
+                          style={cardStyle}
+                          className={`kanban-card ${dragRowId === Number(row.id) ? "is-dragging" : ""} ${movingId === Number(row.id) ? "is-moving" : ""}`}
+                          onDragStart={(e) => {
+                            if (!rowDraggable) return;
+                            setDragRowId(Number(row.id));
+                            e.dataTransfer.effectAllowed = "move";
+                            e.dataTransfer.setData("text/plain", String(row.id));
+                          }}
+                          onDragEnd={() => {
+                            setDragRowId(null);
+                            setDragOverLane("");
+                          }}
+                          onClick={() => onOpenReference?.(table, Number(row.id), "detail", runtimeView)}
+                        >
+                          <div className="kanban-card-title">
+                            {titleCol ? renderFieldVal(titleCol, row) : String(row.__label ?? `#${row.id}`)}
+                          </div>
+                          {subtitleCol && row[subtitleCol.name] != null && String(row[subtitleCol.name]) !== "" && (
+                            <div className="kanban-card-sub">{renderFieldVal(subtitleCol, row)}</div>
+                          )}
+                          {extraCols.length > 0 && (
+                            <div className="kanban-card-fields">
+                              {extraCols.map((c) => {
+                                const val = row[c.name];
+                                if (val == null || val === "") return null;
+                                return (
+                                  <div key={c.name} className="kanban-card-field">
+                                    <span className="kanban-field-label">{c.label}</span>
+                                    <span className="kanban-field-value">{renderFieldVal(c, row)}</span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

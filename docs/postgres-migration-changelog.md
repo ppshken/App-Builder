@@ -1368,3 +1368,64 @@ PostgreSQL 17 มี B-tree Index ครบทุกคอลัมน์ FK อ
 
 ### 2026-12-03 (Git Ignore `/data/` Runtime Storage)
 - **Fix:** Added `/data/` (`media-objects`, `system-files`, `system-backups`, `postgres-tls`, `pgadmin`) to [.gitignore](file:///c:/xampp/htdocs/App-Builder/.gitignore) and ran `git rm -r --cached data` to untrack 14,960 runtime/secret files (~881 MB) from Git while keeping all local files intact on disk.
+
+### 2026-12-08 (Pre-Production 100% Test Suite Fixes: VAPID Private Key Padding & `/api/expression-data` Direct Formula Eval)
+- **[scripts/push-keys.cjs](file:///c:/xampp/htdocs/App-Builder/scripts/push-keys.cjs):** Left-padded `ec.getPrivateKey()` to 32 bytes so generated P-256 VAPID private keys never fail 32-byte validation when the leading byte is `0x00` (`tests/push.test.cjs`).
+- **[lib/system-legacy-data-http.ts](file:///c:/xampp/htdocs/App-Builder/lib/system-legacy-data-http.ts):** Updated `POST /api/expression-data` to evaluate `source` via `evaluateAsyncExpression` + `expressionEvalOptions` (including `USERSETTINGS(...)`) and include `value` in the response when `columns` is omitted (`tests/system-runtime-contract.cjs`).
+
+### 2026-12-08 (Automation Smart Notifications: LINE Messaging API, Telegram Bot, Email)
+- **Added `notify` Workflow Step:**
+  - [lib/workflow-config.ts](file:///c:/xampp/htdocs/App-Builder/lib/workflow-config.ts): Added `NOTIFY_CHANNELS` (`line`, `telegram`, `email`), `notify` step schema (`channel`, `secret_key`, `target_expr`, `title_expr`, `body_expr`, `view_name`, `line_flex`), validation, and expression extraction (also supported on `sync_completed`/`sync_failed` triggers).
+  - [lib/notification-channels.ts](file:///c:/xampp/htdocs/App-Builder/lib/notification-channels.ts): Implemented secret resolution from PostgreSQL `_central_secrets` (Global Secrets Vault) with `.env.local` fallback, LINE Messaging API push (Plain Text + Rich Flex Message Card with deep-link CTA button), Telegram Bot API HTML messages + inline button, and Email delivery via Resend API or pure-Node SMTP/SMTPS (STARTTLS + AUTH LOGIN).
+  - [lib/system-automation-engine.ts](file:///c:/xampp/htdocs/App-Builder/lib/system-automation-engine.ts): Integrated `notify` step into both dry-run simulation trace and background worker execution.
+  - [app/api/workflows/test-notify/route.ts](file:///c:/xampp/htdocs/App-Builder/app/api/workflows/test-notify/route.ts): Added builder-only Test Send endpoint to verify LINE/Telegram/Email credentials & target IDs directly from the Workflow editor.
+  - [app/components/NotifyStepEditor.tsx](file:///c:/xampp/htdocs/App-Builder/app/components/NotifyStepEditor.tsx), [app/components/WorkflowCanvas.tsx](file:///c:/xampp/htdocs/App-Builder/app/components/WorkflowCanvas.tsx), [app/workflows/page.tsx](file:///c:/xampp/htdocs/App-Builder/app/workflows/page.tsx): Added full visual step inspector with channel picker, Secrets Vault link, formula editors, LINE Flex toggle, and inline Test Send panel.
+
+### 2026-12-08 (Public Form & Tracking Portal)
+- **Added Unauthenticated Public Form & Status Tracking Portal:**
+  - [lib/public-forms.ts](file:///c:/xampp/htdocs/App-Builder/lib/public-forms.ts): Auto-provisions PostgreSQL `_public_forms` and `_public_form_submissions`, slug/tracking code generators (`TRK-XXXX-XXXX`), and strict column allowlist normalization.
+  - [app/api/public-forms/route.ts](file:///c:/xampp/htdocs/App-Builder/app/api/public-forms/route.ts): Builder-only CRUD API (`GET/POST/PUT/DELETE`) to create, edit, toggle active, and delete public form links with visible columns, server-side fixed values, tracking columns, expiration date, and max submission limits.
+  - [app/api/public/[slug]/route.ts](file:///c:/xampp/htdocs/App-Builder/app/api/public/%5Bslug%5D/route.ts): Public unauthenticated endpoint (`GET` form schema or `?track=CODE` status lookup; `POST` rate-limited submission with server-enforced allowlist & fixed values).
+  - [app/layout.tsx](file:///c:/xampp/htdocs/App-Builder/app/layout.tsx): Bypassed Builder auth wall & shell chrome for `/public/*` routes.
+  - [app/public/[slug]/page.tsx](file:///c:/xampp/htdocs/App-Builder/app/public/%5Bslug%5D/page.tsx) & [app/public/[slug]/PublicFormClient.tsx](file:///c:/xampp/htdocs/App-Builder/app/public/%5Bslug%5D/PublicFormClient.tsx): Mobile-first standalone Public Form + Tracking Portal UI with copyable Tracking Code and live status lookup.
+  - [app/components/PublicFormManager.tsx](file:///c:/xampp/htdocs/App-Builder/app/components/PublicFormManager.tsx) & [app/views/page.tsx](file:///c:/xampp/htdocs/App-Builder/app/views/page.tsx): Added **"ฟอร์มสาธารณะ"** button & management dialog directly in the Views designer header.
+
+### 2026-12-08 (Scheduled Reports — Automated Excel / CSV / Summary Delivery)
+- **Added Scheduled Reports Engine & UI:**
+  - [lib/scheduled-reports-types.ts](file:///c:/xampp/htdocs/App-Builder/lib/scheduled-reports-types.ts) & [lib/scheduled-reports.ts](file:///c:/xampp/htdocs/App-Builder/lib/scheduled-reports.ts): Auto-provisions PostgreSQL `_scheduled_reports` and `_scheduled_report_logs`; computes next run times in Thailand timezone (UTC+7) for `daily`, `weekly`, `monthly`, and `interval` schedules; generates styled Excel (`.xlsx` via ExcelJS), UTF-8 BOM CSV, and numeric-total summary digests; delivers via Email (Resend API / pure-Node SMTP/SMTPS with real file attachment), Telegram (`sendDocument` file attachment), and LINE (Flex Message summary card).
+  - [instrumentation.ts](file:///c:/xampp/htdocs/App-Builder/instrumentation.ts): Registered `startScheduledReportWorker()` (60s tick) alongside the PostgreSQL automation worker.
+  - [app/api/scheduled-reports/route.ts](file:///c:/xampp/htdocs/App-Builder/app/api/scheduled-reports/route.ts): Builder-only API (`GET` list/logs + `?download=<id>` live preview download, `POST` create + `op: 'run_now'`, `PUT` update/toggle, `DELETE`).
+  - [app/components/ScheduledReportsManager.tsx](file:///c:/xampp/htdocs/App-Builder/app/components/ScheduledReportsManager.tsx) & [app/workflows/page.tsx](file:///c:/xampp/htdocs/App-Builder/app/workflows/page.tsx): Added **"รายงานตามเวลา"** tab in `/workflows` with live preview download, Run Now button, schedule editor, and delivery logs.
+
+### 2026-12-08 (External REST API v1 & Incoming Webhooks)
+- **Added External REST API Keys & Incoming Webhooks:**
+  - [lib/external-api-types.ts](file:///c:/xampp/htdocs/App-Builder/lib/external-api-types.ts) & [lib/external-api.ts](file:///c:/xampp/htdocs/App-Builder/lib/external-api.ts): Auto-provisions PostgreSQL `_api_keys` (SHA-256 hashed keys, table allowlists, granular CRUD permissions, expiry, rate limiting), `_incoming_webhooks` (Insert/Upsert, nested JSON path mapping, fixed values, `X-Webhook-Secret`), and `_external_api_logs`.
+  - [app/api/v1/[table]/route.ts](file:///c:/xampp/htdocs/App-Builder/app/api/v1/%5Btable%5D/route.ts): External REST API v1 (`GET`, `POST` single/bulk up to 100 rows, `PUT`/`PATCH`, `DELETE`) authenticated via `Authorization: Bearer agk_...` or `X-API-Key`.
+  - [app/api/webhooks/in/[token]/route.ts](file:///c:/xampp/htdocs/App-Builder/app/api/webhooks/in/%5Btoken%5D/route.ts): Incoming Webhook receiver supporting single/bulk JSON payloads, nested dot-path mapping, Insert/Upsert by key column, and timing-safe `X-Webhook-Secret` verification.
+  - [app/api/external-api/route.ts](file:///c:/xampp/htdocs/App-Builder/app/api/external-api/route.ts): Builder-only API to create, toggle, revoke/delete API Keys & Webhooks and inspect logs.
+  - [app/components/ExternalApiManager.tsx](file:///c:/xampp/htdocs/App-Builder/app/components/ExternalApiManager.tsx) & [app/workflows/page.tsx](file:///c:/xampp/htdocs/App-Builder/app/workflows/page.tsx): Added **"API & Webhook"** tab in `/workflows` with one-time key display, ready-to-use `curl` snippet, webhook URL copy, and live request logs.
+
+### 2026-12-08 (Unified Theme UX/UI Polish Across All New Feature Panels)
+- **Added [app/components/feature-panels.css](file:///c:/xampp/htdocs/App-Builder/app/components/feature-panels.css):** Shared stylesheet built 100% on App-Builder's native CSS tokens (`--bg`, `--panel`, `--ink`, `--mute`, `--line`, `--accent`, `--accent-soft`, `--danger`, `--danger-soft`, `--input`, `--shadow`) with automatic Light/Dark mode and responsive mobile/desktop breakpoints.
+- **Upgraded UX/UI & Visual Hierarchy:**
+  - [app/components/NotifyStepEditor.tsx](file:///c:/xampp/htdocs/App-Builder/app/components/NotifyStepEditor.tsx): 3-step grouped inspector cards (`1. ช่องทางและค่าลับ`, `2. ผู้รับและเนื้อหา`, `3. ลิงก์และรูปแบบ`), channel cards with subtitles, and collapsible Test Send drawer.
+  - [app/components/ScheduledReportsManager.tsx](file:///c:/xampp/htdocs/App-Builder/app/components/ScheduledReportsManager.tsx): KPI summary strip, 3-step numbered form groups, selectable column chips, status dots, structured meta bars, and delivery logs.
+  - [app/components/ExternalApiManager.tsx](file:///c:/xampp/htdocs/App-Builder/app/components/ExternalApiManager.tsx): KPI summary strip, clearly separated numbered sections (`1. REST API Keys`, `2. Incoming Webhooks`, `3. Logs`), royal-blue one-time key banner, and status indicators.
+  - [app/components/PublicFormManager.tsx](file:///c:/xampp/htdocs/App-Builder/app/components/PublicFormManager.tsx) & [app/public/[slug]/PublicFormClient.tsx](file:///c:/xampp/htdocs/App-Builder/app/public/%5Bslug%5D/PublicFormClient.tsx) & [app/layout.tsx](file:///c:/xampp/htdocs/App-Builder/app/layout.tsx): Unified Royal Blue App-Builder theme, Light/Dark mode support, KPI stats strip, 3-step form builder, and crisp standalone public submission/tracking card.
+
+### 2026-12-08 (Minimalist Neutral UI Refinement — Removed Colored Backgrounds & Colored Borders)
+- **[app/components/feature-panels.css](file:///c:/xampp/htdocs/App-Builder/app/components/feature-panels.css):** Removed colored tinted backgrounds (`--accent-soft`, gradients) and colored borders from `.fp-form-card`, `.fp-form-group`, `.fp-step-badge`, `.fp-chip-check`, `.fp-channel-btn`, `.fp-secret-banner`, `.pf-card-head`, `.pf-tracking-box`, and `.pf-result-head`, keeping clean `var(--panel)` surfaces with neutral `1px solid var(--line)` borders.
+
+### 2026-12-08 (Fix Quick-Filter Tab Total Cap at 1,000 & Real Server-Side Group Counts)
+- **Problems:**
+  1. Quick-filter / ViewDataTabs "ทั้งหมด" badge stopped at `1,000` (and individual chip counts were undercounted) on tables with >1,000 rows (e.g. 1,222 rows) because `options_for` called `loadVisibleRows(..., 1000)` and ignored `slice`.
+  2. Single-level Group By header badges (e.g. grouping by date) only counted rows on the current page (e.g. capped at `25` when `page_size=25`), jumping when changing `page_size` to `100`.
+- **Fixes:**
+  - [lib/system-legacy-data-http.ts](file:///c:/xampp/htdocs/App-Builder/lib/system-legacy-data-http.ts):
+    - Upgraded `options_for` to respect `slice` and scan all visible rows in cursor-paginated batches (up to 100,000 rows for physical columns, 10,000 for virtual/row-rule fallback), so `total` and every tab/chip `count` match the exact table/slice total.
+    - Added `group_count_col` support to `GET /api/data/[table]` returning exact `group_counts` across the full filtered dataset (using fast `countRows` per distinct group on the current page in SQL pagination, and exact tally from `pageCandidates` in virtual-slice pagination).
+  - [app/components/RuntimeTable.tsx](file:///c:/xampp/htdocs/App-Builder/app/components/RuntimeTable.tsx): Passed `group_count_col` when single-level grouping is active and bound `group.count` to `groupCounts[key]` so group badges always show the real total count regardless of `page_size`.
+
+### 2026-12-08 (Support Virtual Group Columns e.g. `DATE([created_at])` in `group_counts`)
+- **Problem:** On views grouped by a virtual column (e.g., `ตรวจสภาพ` grouped by virtual `date = DATE([created_at])`), `group_counts` skipped virtual columns because it only checked `physical.find(...)`.
+- **Fix:** Updated [lib/system-legacy-data-http.ts](file:///c:/xampp/htdocs/App-Builder/lib/system-legacy-data-http.ts) to support virtual `group_count_col` — with a fast SQL `contains` pushdown for `DATE([physical_col])` (<2ms) and a general cursor-batched evaluator for any other virtual group column.

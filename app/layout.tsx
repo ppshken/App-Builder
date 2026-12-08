@@ -34,6 +34,13 @@ export default async function Root({ children }: { children: React.ReactNode }) 
   const requestHeaders=await headers(),requestCookies=await cookies();
   const pwa=requestHeaders.get("x-nocode-pwa"),path=requestHeaders.get("x-nocode-path") || "/";
   const page=path.split('?')[0],selectedApp=pwa||applicationCookie(requestCookies.toString());
+  if(page.startsWith('/public/')){
+    return (
+      <html lang="th" suppressHydrationWarning>
+        <body>{children}</body>
+      </html>
+    );
+  }
   const universalPg=isUniversalPostgresRuntime();
   const runtime=universalPg?await getSystemRuntime():null;
   const identityOptions={appId:page==='/login'?undefined:selectedApp,allowUnavailableApp:true,platformAccess:page==='/apps',includeSetup:true};

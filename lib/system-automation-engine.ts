@@ -22,6 +22,8 @@ import {expressionEvalOptions,loadNormalizedRow,updateManagedActionRow} from './
 import {systemManagedTableColumns,systemRowPredicate,type ManagedRuntimeContext} from './system-managed-runtime';
 import {buildSystemPdfReport,loadSystemPdfTemplate} from './system-pdf-report';
 import {deliverSystemPush} from './system-push-delivery';
+import {parseNotifyTargets,sendChannelNotification} from './notification-channels';
+import {dispatchInAppNotification} from './in-app-notifications';
 import {systemViewExpressions} from './system-view-expressions';
 import {executeSystemAction} from './system-action-engine';
 import {webhookUrl,type Workflow,type WorkflowStep} from './workflow-config';
@@ -350,6 +352,10 @@ export async function simulateSystemWorkflow(
     }else if(step.kind==='push'){
       traceAction({kind:'push',label:'Push Notification',status:'planned',after:{
         recipients:await evaluate(step.recipients_expr),title:await evaluate(step.title_expr),body:await evaluate(step.body_expr),
+      }});
+    }else if(step.kind==='notify'){
+      traceAction({kind:'push',label:`แจ้งเตือน (${step.channel.toUpperCase()})`,status:'planned',after:{
+        channel:step.channel,secret_key:step.secret_key,target:await evaluate(step.target_expr),title:await evaluate(step.title_expr),body:await evaluate(step.body_expr),
       }});
     }else if(step.kind==='pdf'){
       const filename=step.filename_expr.trim()?await evaluate(step.filename_expr):step.template_name+'_'+id;
@@ -682,6 +688,72 @@ async function runSystemAutomationJob(database:UniversalDatabase,appId:string,jo
           await ensureRunning(session);
           const message=delivery?`Push ส่งสำเร็จ ${delivery.sent} อุปกรณ์ · ข้าม ${delivery.skipped} · หมดอายุ ${delivery.expired} · ล้มเหลว ${delivery.failed} · ไม่ทราบผล ${delivery.unknown}`:'ทดสอบส่ง Push ผ่านตัวส่งที่กำหนด';
           outputs.push({step:job.next_step,kind:'push',message,recipients:prepared.recipients.length,...(delivery?{delivery}:{})});
+          const nextJson=JSON.stringify(outputs);
+          const updated=await session.execute({
+            kind:'update',table:jobsTable,
+            values:{next_step:job.next_step+1,outputs_json:nextJson,updated_at:Date.now()},
+            filters:[eq('id',job.id),eq('status','running'),eq('attempts',job.attempts),eq('next_step',job.next_step)],
+          });
+          if(updated.affected!==1)throw new AuthError('สถานะงานเปลี่ยน กรุณาตรวจประวัติ',409);
+          job.next_step++;
+          job.outputs_json=nextJson;
+        });
+      }else if(step.kind==='notify'){
+        const prepared=await database.transaction(async session=>{
+          await ensureRunning(session);
+          const context=await resolveJobContext(database,session,appId,job.actor_id);
+          const isSync=['sync_completed','sync_failed'].includes(job.event);
+          if(!isSync&&!tableAccess(context.access,job.table_name).read)throw new AuthError('ไม่มีสิทธิ์ดูข้อมูลของตารางนี้',403);
+          const {columns}=isSync?{columns:[]}:await systemManagedTableColumns(session,appId,job.table_name);
+          const row=(job.event==='delete'||isSync)
+            ?(JSON.parse(job.row_json||'{}') as Record<string,Value>)
+            :await loadNormalizedRow(session,job.table_name,columns,job.row_id);
+          if(!row)throw new AuthError('ไม่พบแถวข้อมูลสำหรับส่งแจ้งเตือน',404);
+          const reader=systemExpressionReader(session,context);
+          const options=await expressionEvalOptions(session,context,job.table_name,columns);
+          const full=isSync?row:await computeWorkflowRow(row,columns,reader,options);
+          const evaluate=(expr:string)=>evaluateAsyncExpression(expr,full,reader,options);
+          const rawTarget=await evaluate(step.target_expr);
+          const title=step.title_expr.trim()?String(await evaluate(step.title_expr)??''):'';
+          const body=String(await evaluate(step.body_expr)??'');
+          return {targets:parseNotifyTargets(rawTarget),title,body};
+        });
+        let result:{ok:boolean;sent:number;errors:string[]};
+        if(step.channel==='in_app'){
+          result=await dispatchInAppNotification({
+            appId,
+            targets:prepared.targets,
+            title:prepared.title||'การแจ้งเตือนใหม่',
+            body:prepared.body,
+            tableName:job.table_name,
+            rowId:job.row_id||null,
+            viewName:step.view_name,
+          });
+          if(!result.ok){
+            throw new AuthError(`ส่งแจ้งเตือนเข้ากระดิ่งในแอปไม่สำเร็จ: ${result.errors[0]||'ตรวจสอบผู้รับ'}`,502);
+          }
+        }else{
+          const baseUrl=(process.env.NEXT_PUBLIC_APP_URL||process.env.APP_BASE_URL||'').trim().replace(/\/$/,'');
+          const actionUrl=baseUrl&&step.view_name
+            ?`${baseUrl}/app/${encodeURIComponent(appId)}/?view=${encodeURIComponent(step.view_name)}${job.row_id?`&row=${job.row_id}`:''}`
+            :'';
+          result=await sendChannelNotification({
+            channel:step.channel,
+            secretKey:step.secret_key,
+            targets:prepared.targets,
+            title:prepared.title,
+            body:prepared.body,
+            actionUrl,
+            lineFlex:step.line_flex,
+          });
+          if(!result.ok){
+            throw new AuthError(`ส่งแจ้งเตือน ${step.channel.toUpperCase()} ไม่สำเร็จ: ${result.errors[0]||'ตรวจสอบ Token และผู้รับ'}`,502);
+          }
+        }
+        await database.transaction(async session=>{
+          await ensureRunning(session);
+          const message=`ส่งแจ้งเตือน ${step.channel.toUpperCase()} สำเร็จ ${result.sent} ปลายทาง`;
+          outputs.push({step:job.next_step,kind:'notify',message,recipients:result.sent});
           const nextJson=JSON.stringify(outputs);
           const updated=await session.execute({
             kind:'update',table:jobsTable,

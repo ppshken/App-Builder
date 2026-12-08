@@ -9,6 +9,7 @@ import {assertSameOrigin,cookieToken} from './auth-request';
 import {FORMULA_FIELDS,IDENT,labelImageColumn,labelTextColumn,normalizeValue,refTablesOf,type Column} from './columns';
 import type {DatabaseFilter,DatabaseSession,UniversalDatabase} from './database-core';
 import {asBoolean,directTableReferences,parentSelectReferences,referencePaths,references,relatedReferences,tableReferences,unboundedTableReferences,type ExpressionTable,type Value} from './expression';
+import {isSystemFormulaTable,systemFormulaColumns} from './formula-system-schema';
 import {protectedRequestIdentityOptions} from './request-identity';
 import {applicationEq as eq} from './system-application-access';
 import {recordSystemWorkflowEvent} from './system-automation-engine';
@@ -397,27 +398,118 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
             if(!foundCol)return {options:[],empty:false,truncated:false};
             const wantCounts=url.searchParams.get('option_counts')==='1';
             const optQ=(url.searchParams.get('option_q')||'').trim().toLowerCase();
-            const neededOptVirtuals=[optCol,...filters.map(f=>f.column)];
-            let sampleRows=await loadVisibleRows(session,context,table,columns,1000,{onlyVirtuals:neededOptVirtuals});
-            if(filters.length)sampleRows=sampleRows.filter(r=>matchesFilters(r,filters,columns));
+            const optSliceName=url.searchParams.get('slice');
+            const optReadRule=context.access.owner||context.access.builder?'':context.access.rowRules?.[table+':read'];
+            let optSliceExpr='';
+            let optSlicePlan:SliceSqlPlan|null=null;
+            if(optSliceName){
+              if(!IDENT.test(optSliceName))throw new AuthError('ชื่อ Slice ไม่ถูกต้อง',400);
+              const slice=(await session.execute({
+                kind:'select',table:applicationTable(context.application.id,'_slices'),
+                columns:['filter_expr'],filters:[eq('name',optSliceName),eq('table_name',table)],limit:1,
+              })).rows[0];
+              optSliceExpr=String(slice?.filter_expr||'').trim();
+              optSlicePlan=optSliceExpr
+                ? compileSliceToSqlFilters(optSliceExpr,columns,{
+                  userEmail:evalOpts.userEmail,
+                  userId:evalOpts.userId,
+                  userRole:evalOpts.userRole,
+                  userRoleKey:evalOpts.userRoleKey,
+                  now:evalOpts.now,
+                })
+                : {mode:'all'};
+            }
+            if(optSlicePlan?.mode==='none'){
+              return {options:[],empty:false,truncated:false,...(wantCounts?{total:0,empty_count:0}:{})};
+            }
+            const optIsPhysical=!foundCol.is_virtual;
+            const optFiltersPhysical=filters.every(f=>physical.some(c=>c.name===f.column));
             const counts=new Map<string,{label:string;count:number}>();
             let emptyCount=0;
-            for(const r of sampleRows){
-              const v=r[optCol];
-              if(v===null||v===undefined||v===''){emptyCount++;continue;}
-              const s=String(v);
-              const lbl=foundCol.type==='ref'?String(r[optCol+'__label']??s):s;
-              if(optQ&&!lbl.toLowerCase().includes(optQ)&&!s.toLowerCase().includes(optQ))continue;
-              const prev=counts.get(s);
-              if(prev)prev.count++;
-              else counts.set(s,{label:lbl,count:1});
+            let totalScanned=0;
+
+            if(optIsPhysical&&optFiltersPhysical&&!optReadRule&&(!optSliceName||optSlicePlan!==null)){
+              const sqlFilters:DatabaseFilter[]=[...(optSlicePlan?.mode==='filters'?optSlicePlan.filters:[])];
+              const selectCols=[...new Set(['id',optCol,...filters.map(f=>f.column)])];
+              const textCols=['id',...selectCols.filter(cn=>['ref','user'].includes(physical.find(c=>c.name===cn)?.type||''))];
+              const rawCounts=new Map<string,number>();
+              let afterId=0;
+              for(;;){
+                const batch=(await session.execute({
+                  kind:'select',table:'t_'+table,
+                  columns:selectCols,textColumns:textCols,
+                  filters:[...sqlFilters,...(afterId>0?[{column:'id',operator:'gt' as const,value:afterId}]:[])],
+                  order:[{column:'id'}],
+                  limit:1000,
+                })).rows;
+                if(!batch.length)break;
+                afterId=Number(batch[batch.length-1].id);
+                for(const raw of batch){
+                  if(filters.length){
+                    const normRow:Record<string,Value>={
+                      id:Number(raw.id),
+                      ...Object.fromEntries(selectCols.filter(cn=>cn!=='id').map(cn=>[cn,normalizeValue(physical.find(c=>c.name===cn)!,raw[cn])])),
+                    };
+                    if(!matchesFilters(normRow,filters,columns))continue;
+                  }
+                  totalScanned++;
+                  const v=normalizeValue(foundCol,raw[optCol]);
+                  if(v===null||v===undefined||v===''||(Array.isArray(v)&&!v.length)){emptyCount++;continue;}
+                  if(Array.isArray(v)){
+                    for(const item of v){
+                      const s=String(item);
+                      rawCounts.set(s,(rawCounts.get(s)||0)+1);
+                    }
+                  }else{
+                    const s=String(v);
+                    rawCounts.set(s,(rawCounts.get(s)||0)+1);
+                  }
+                }
+                if(batch.length<1000||totalScanned>=100000)break;
+              }
+              const refLabelMap=new Map<string,string>();
+              if(foundCol.type==='ref'&&foundCol.ref_table&&rawCounts.size){
+                const fakeRows=[...rawCounts.keys()].map(idVal=>({[optCol]:Number(idVal)||idVal}));
+                const resolved=await resolveRefLabelsForRows(session,context,[foundCol],fakeRows as Record<string,Value>[],reader);
+                const tblMap=resolved.get(optCol);
+                if(tblMap){
+                  for(const [k,info] of tblMap.entries())refLabelMap.set(String(k),info.label);
+                }
+              }
+              for(const [s,cnt] of rawCounts.entries()){
+                const lbl=foundCol.type==='ref'?(refLabelMap.get(s)??s):s;
+                if(optQ&&!lbl.toLowerCase().includes(optQ)&&!s.toLowerCase().includes(optQ))continue;
+                counts.set(s,{label:lbl,count:cnt});
+              }
+            }else{
+              const neededOptVirtuals=[optCol,...filters.map(f=>f.column)];
+              let sampleRows=await loadVisibleRows(session,context,table,columns,10000,{onlyVirtuals:neededOptVirtuals});
+              if(optSliceExpr&&optSlicePlan===null){
+                const filtered:Record<string,unknown>[]=[];
+                for(const r of sampleRows){
+                  try{if(asBoolean(await evaluateAsyncExpression(optSliceExpr,r as Record<string,Value>,reader,evalOpts)))filtered.push(r);}catch{/* ignore */}
+                }
+                sampleRows=filtered;
+              }
+              if(filters.length)sampleRows=sampleRows.filter(r=>matchesFilters(r,filters,columns));
+              totalScanned=sampleRows.length;
+              for(const r of sampleRows){
+                const v=r[optCol];
+                if(v===null||v===undefined||v===''){emptyCount++;continue;}
+                const s=String(v);
+                const lbl=foundCol.type==='ref'?String(r[optCol+'__label']??s):s;
+                if(optQ&&!lbl.toLowerCase().includes(optQ)&&!s.toLowerCase().includes(optQ))continue;
+                const prev=counts.get(s);
+                if(prev)prev.count++;
+                else counts.set(s,{label:lbl,count:1});
+              }
             }
             const allOpts=[...counts.entries()].map(([value,info])=>({value,label:info.label,...(wantCounts?{count:info.count}:{})}));
             return {
               options:allOpts.slice(0,500),
               empty:emptyCount>0,
               truncated:allOpts.length>500,
-              ...(wantCounts?{total:sampleRows.length,empty_count:emptyCount}:{}),
+              ...(wantCounts?{total:totalScanned,empty_count:emptyCount}:{}),
             };
           }
 
@@ -559,7 +651,89 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
               applyRefLabels(enriched,row,refLabels);
               pageRows.push(enriched);
             }
-            return {rows:pageRows,total,page,page_size:size,pages};
+            // Compute exact server-side group counts for each group visible on the current page
+            // Supports physical columns, DATE([physical_col]) virtual columns (fast SQL), and general virtual columns!
+            const groupCountColParam=url.searchParams.get('group_count_col')||'';
+            const groupCountCol=groupCountColParam?columns.find(c=>c.name===groupCountColParam):undefined;
+            let groupCounts:Record<string,number>|undefined;
+            if(groupCountCol&&pageRows.length){
+              groupCounts={};
+              const seenGroupKeys=new Map<string,unknown>();
+              for(const row of pageRows){
+                const v=row[groupCountCol.name];
+                const k=v==null||v===''||(Array.isArray(v)&&!v.length)?'empty':JSON.stringify(v);
+                if(!seenGroupKeys.has(k))seenGroupKeys.set(k,v);
+              }
+              if(!groupCountCol.is_virtual){
+                const isNum=['number','decimal','price','percent','rating','yesno','ref','user'].includes(groupCountCol.type);
+                const isList=['list','enumlist'].includes(groupCountCol.type);
+                for(const [k,v] of seenGroupKeys.entries()){
+                  const gFilter:DatabaseFilter=k==='empty'
+                    ? {column:groupCountCol.name,operator:'isEmpty',value:isList?'list':isNum?'numeric':'text'}
+                    : {column:groupCountCol.name,operator:'eq',value:typeof v==='boolean'?(v?1:0):Array.isArray(v)?JSON.stringify(v):(v as string|number)};
+                  const cnt=Number((await session.execute({
+                    kind:'countRows',table:'t_'+table,
+                    filters:[...sqlFilters,gFilter],
+                    ...(searchAnyOf?{anyOf:searchAnyOf}:{}),
+                  })).rows[0]?.count??0);
+                  groupCounts[k]=cnt;
+                }
+              }else if(groupCountCol.virtual_expr?.trim()){
+                const dateMatch=/^\s*DATE\s*\(\s*\[([a-zA-Z0-9_]+)\]\s*\)\s*$/i.exec(groupCountCol.virtual_expr);
+                const dateSrcCol=dateMatch?physical.find(c=>c.name===dateMatch[1]):undefined;
+                if(dateSrcCol){
+                  for(const [k,v] of seenGroupKeys.entries()){
+                    const gFilter:DatabaseFilter=k==='empty'
+                      ? {column:dateSrcCol.name,operator:'isEmpty',value:'text'}
+                      : {column:dateSrcCol.name,operator:'asciiContains',value:String(v).slice(0,10)};
+                    const cnt=Number((await session.execute({
+                      kind:'countRows',table:'t_'+table,
+                      filters:[...sqlFilters,gFilter],
+                      ...(searchAnyOf?{anyOf:searchAnyOf}:{}),
+                    })).rows[0]?.count??0);
+                    groupCounts[k]=cnt;
+                  }
+                }else{
+                  // General virtual group column: evaluate only referenced columns across matching rows (up to 20k)
+                  let vRefs:string[]=[];
+                  try{vRefs=references(groupCountCol.virtual_expr);}catch{/* ignore */}
+                  const depVirtuals=neededVirtualColumns(columns,[groupCountCol.name,...vRefs]);
+                  const neededPhys=physical.filter(c=>vRefs.includes(c.name)||depVirtuals.some(vc=>{try{return references(vc.virtual_expr||'').includes(c.name);}catch{return false;}}));
+                  const selCols=[...new Set(['id',...neededPhys.map(c=>c.name)])];
+                  const txtCols=['id',...neededPhys.filter(c=>['ref','user'].includes(c.type)).map(c=>c.name)];
+                  let afterId=0,scanned=0;
+                  for(const k of seenGroupKeys.keys())groupCounts[k]=0;
+                  for(;;){
+                    const batch=(await session.execute({
+                      kind:'select',table:'t_'+table,
+                      columns:selCols,textColumns:txtCols,
+                      filters:[...sqlFilters,...(afterId>0?[{column:'id',operator:'gt' as const,value:afterId}]:[])],
+                      ...(searchAnyOf?{anyOf:searchAnyOf}:{}),
+                      order:[{column:'id'}],
+                      limit:1000,
+                    })).rows;
+                    if(!batch.length)break;
+                    afterId=Number(batch[batch.length-1].id);
+                    for(const raw of batch){
+                      scanned++;
+                      const rObj:Record<string,Value>={
+                        id:Number(raw.id),
+                        ...Object.fromEntries(neededPhys.map(c=>[c.name,normalizeValue(c,raw[c.name])])),
+                      };
+                      for(const vc of depVirtuals){
+                        try{rObj[vc.name]=normalizeValue(vc,await evaluateAsyncExpression(vc.virtual_expr!,rObj,reader,evalOpts));}
+                        catch{rObj[vc.name]=null;}
+                      }
+                      const gv=rObj[groupCountCol.name];
+                      const gk=gv==null||gv===''||(Array.isArray(gv)&&!gv.length)?'empty':JSON.stringify(gv);
+                      if(seenGroupKeys.has(gk))groupCounts[gk]=(groupCounts[gk]||0)+1;
+                    }
+                    if(batch.length<1000||scanned>=20000)break;
+                  }
+                }
+              }
+            }
+            return {rows:pageRows,total,page,page_size:size,pages,...(groupCounts?{group_counts:groupCounts}:{})};
           }
 
           let rows:Record<string,unknown>[];
@@ -673,7 +847,17 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
                 applyRefLabels(enriched,row,refLabels);
                 return enriched;
               });
-              return {rows:pageRows,total,page,page_size:size,pages};
+              const groupCountColParam=url.searchParams.get('group_count_col')||'';
+              let groupCounts:Record<string,number>|undefined;
+              if(groupCountColParam&&columns.some(c=>c.name===groupCountColParam)){
+                groupCounts={};
+                for(const row of pageCandidates){
+                  const v=row[groupCountColParam];
+                  const k=v==null||v===''||(Array.isArray(v)&&!v.length)?'empty':JSON.stringify(v);
+                  groupCounts[k]=(groupCounts[k]||0)+1;
+                }
+              }
+              return {rows:pageRows,total,page,page_size:size,pages,...(groupCounts?{group_counts:groupCounts}:{})};
             }
             for(const row of matchedRows){
               for(const vc of remainingVirtuals){
@@ -791,6 +975,50 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
           return {ok:true,id,row,...(Object.keys(image_urls).length?{image_urls}:{}),...(action?{action}:{})};
         }));
         return authJsonResponse(request,updated,token);
+      }catch(error){return authFailure(error);}
+    },
+
+    async patchData(request:Request,table:string){
+      try{
+        if(!IDENT.test(table))throw new AuthError('ชื่อตารางไม่ถูกต้อง',400);
+        const {token,context}=await resolveContext(request,true);
+        if(!tableAccess(context.access,table).update)throw new AuthError('ไม่มีสิทธิ์แก้ไขข้อมูลในตารางนี้',403);
+        const body=await request.json().catch(()=>{throw new AuthError('ข้อมูลคำขอไม่ถูกต้อง',400);});
+        if(!body||typeof body!=='object'||Array.isArray(body))throw new AuthError('ข้อมูลคำขอไม่ถูกต้อง',400);
+        const rawIds=(body as Record<string,unknown>).ids;
+        const rawUpdates=(body as Record<string,unknown>).updates;
+        const rawVersions=(body as Record<string,unknown>).versions;
+        if(!Array.isArray(rawIds)||!rawIds.length||rawIds.length>100)throw new AuthError('กรุณาเลือกแถวที่ต้องการแก้ไข 1–100 รายการ',400);
+        const ids=[...new Set(rawIds.map(Number))];
+        if(ids.some(id=>!Number.isSafeInteger(id)||id<1))throw new AuthError('รหัสแถวไม่ถูกต้อง',400);
+        if(!rawUpdates||typeof rawUpdates!=='object'||Array.isArray(rawUpdates))throw new AuthError('กรุณาระบุคอลัมน์และค่าที่ต้องการแก้ไข',400);
+        const updateEntries=Object.entries(rawUpdates as Record<string,unknown>).filter(([k])=>IDENT.test(k)&&k!=='id');
+        if(!updateEntries.length||updateEntries.length>20)throw new AuthError('กรุณาเลือกคอลัมน์ที่ต้องการแก้ไข 1–20 คอลัมน์',400);
+        const updates=Object.fromEntries(updateEntries);
+        const versions=rawVersions&&typeof rawVersions==='object'&&!Array.isArray(rawVersions)?(rawVersions as Record<string,unknown>):{};
+        const results:{id:number;ok:boolean;error?:string}[]=[];
+        let success=0,failed=0;
+        for(const id of ids){
+          try{
+            await database.transaction(async session=>withAuditActor(context.user,'/api/data/'+table+'#bulk-edit',async()=>{
+              const v=versions[String(id)];
+              if(typeof v==='string'&&v){
+                const {columns}=await systemManagedTableColumns(session,context.application.id,table);
+                const {row:current}=await managedMutationRow(session,context,table,columns,id,'update','update');
+                const snapshot={id,...Object.fromEntries(columns.filter(column=>!column.is_virtual).map(column=>[column.name,normalizeValue(column,current[column.name])]))};
+                assertRowVersion(table,columns,snapshot,v);
+              }
+              await updateManagedActionRow(session,context,table,id,updates);
+            }));
+            success++;
+            results.push({id,ok:true});
+          }catch(rowErr){
+            failed++;
+            const msg=rowErr instanceof Error?rowErr.message:'แก้ไขแถวนี้ไม่สำเร็จ';
+            results.push({id,ok:false,error:msg});
+          }
+        }
+        return authJsonResponse(request,{ok:true,total:ids.length,success,failed,results},token);
       }catch(error){return authFailure(error);}
     },
 
@@ -1144,7 +1372,7 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
             try{
               const parsed=JSON.parse(onlyTablesParam);
               if(Array.isArray(parsed)&&parsed.length){
-                onlyTables=new Set(parsed.filter((s):s is string=>typeof s==='string'&&IDENT.test(s)));
+                onlyTables=new Set(parsed.filter((s):s is string=>typeof s==='string'&&(IDENT.test(s)||isSystemFormulaTable(s))));
               }
             }catch{/* ignore */}
           }
@@ -1238,7 +1466,7 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
 
             const neededTables=new Map<string,Set<string>>();
             const addNeed=(tbl:string,col?:string)=>{
-              if(!IDENT.test(tbl)||!tableAccess(context.access,tbl).read)return;
+              if(!isSystemFormulaTable(tbl)&&(!IDENT.test(tbl)||!tableAccess(context.access,tbl).read))return;
               let set=neededTables.get(tbl);
               if(!set){set=new Set<string>();neededTables.set(tbl,set);}
               if(col&&col!=='id')set.add(col);
@@ -1252,8 +1480,11 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
             const getCols=async(tbl:string)=>{
               let cached=schemaCache.get(tbl);
               if(!cached){
-                try{cached=(await systemManagedTableColumns(session,context.application.id,tbl)).columns;}
-                catch{cached=[];}
+                if(isSystemFormulaTable(tbl)){cached=systemFormulaColumns(tbl)||[];}
+                else{
+                  try{cached=(await systemManagedTableColumns(session,context.application.id,tbl)).columns;}
+                  catch{cached=[];}
+                }
                 schemaCache.set(tbl,cached);
               }
               return cached;
@@ -1458,7 +1689,7 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
 
           const neededTables=new Map<string,Set<string>>();
           const addNeed=(tbl:string,col?:string)=>{
-            if(!IDENT.test(tbl)||!tableAccess(context.access,tbl).read)return;
+            if(!isSystemFormulaTable(tbl)&&(!IDENT.test(tbl)||!tableAccess(context.access,tbl).read))return;
             let set=neededTables.get(tbl);
             if(!set){set=new Set<string>();neededTables.set(tbl,set);}
             if(col&&col!=='id')set.add(col);
@@ -1471,8 +1702,11 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
           const getCols=async(tbl:string)=>{
             let cached=schemaCache.get(tbl);
             if(!cached){
-              try{cached=(await systemManagedTableColumns(session,context.application.id,tbl)).columns;}
-              catch{cached=[];}
+              if(isSystemFormulaTable(tbl)){cached=systemFormulaColumns(tbl)||[];}
+              else{
+                try{cached=(await systemManagedTableColumns(session,context.application.id,tbl)).columns;}
+                catch{cached=[];}
+              }
               schemaCache.set(tbl,cached);
             }
             return cached;
@@ -1600,9 +1834,22 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
               }catch{/* ignore */}
             }
           }
-          return out;
+          let evaluatedValue:unknown=undefined;
+          let hasEvaluatedValue=false;
+          if(body.columns===undefined&&source.trim()){
+            try{
+              const evalRow=table&&rowId!==undefined?((await loadNormalizedRow(session,table,ownerColumns,rowId))??{}):{};
+              const evalOpts=await expressionEvalOptions(session,context,table||'',ownerColumns);
+              evaluatedValue=await evaluateAsyncExpression(source,evalRow as Record<string,Value>,systemExpressionReader(session,context),evalOpts);
+              hasEvaluatedValue=true;
+            }catch{/* fall back to snapshot only */}
+          }
+          return {out,hasEvaluatedValue,evaluatedValue};
         });
-        return authJsonResponse(request,profile?{data:snapshot,performance:{...metrics,loadMs:performance.now()-started}}:snapshot,token);
+        const payload=profile
+          ?{data:snapshot.out,performance:{...metrics,loadMs:performance.now()-started},...(snapshot.hasEvaluatedValue?{ok:true,value:snapshot.evaluatedValue}:{})}
+          :(snapshot.hasEvaluatedValue?{...snapshot.out,ok:true,value:snapshot.evaluatedValue}:snapshot.out);
+        return authJsonResponse(request,payload,token);
       }catch(error){return authFailure(error);}
     },
   };

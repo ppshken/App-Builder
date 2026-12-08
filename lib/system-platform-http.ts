@@ -2,6 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {existsSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tableAccess} from './access';
+import {appSettingsFromRow} from './app-settings-record';
 import {applicationTable,validApplicationId} from './application-context';
 import {withAuditActor} from './audit-context';
 import {AuthError} from './auth-error';
@@ -58,7 +59,8 @@ export function createSystemPlatformHttp(database:UniversalDatabase,backupConfig
             filters:[eq('id',1)],limit:1,
           })).rows[0]??{name:'No-code Builder',icon:'grid',color:'blue',mode:'auto'};
         });
-        return new Response(JSON.stringify(row),{
+        const hydrated=appSettingsFromRow(row as Record<string,unknown>,true);
+        return new Response(JSON.stringify(hydrated),{
           headers:{'Content-Type':'application/json','Cache-Control':'no-store'},
         });
       }catch(error){return authFailure(error);}

@@ -9,6 +9,10 @@ import Icon from './Icon';
 import {useCallback,useEffect,useMemo,useRef,useState,type MutableRefObject} from 'react';
 import RuntimeTable from './RuntimeTable';
 import SpecialRuntimeView from './SpecialRuntimeView';
+import RuntimeKanban from './RuntimeKanban';
+import RuntimeGallery from './RuntimeGallery';
+import RuntimeTimeline from './RuntimeTimeline';
+import RuntimePivot from './RuntimePivot';
 import {AppView} from '@/lib/views';
 import {useAppSettings} from './AppSettingsProvider';
 import {displaySettings} from '@/lib/view-display';
@@ -112,7 +116,7 @@ function Dashboard(props:Props){
 
  {!children.length&&<p className="empty-state">ยังไม่มีหน้าที่แสดงได้ กรุณาเลือก View และตรวจสิทธิ์หรือ Show_If</p>}
  {layout.mode==='tabs'&&children.length>0&&<nav className="dashboard-tabs" aria-label="หน้าในแดชบอร์ด">{children.map(x=><button type="button" key={x.name} aria-current={selected?.name===x.name?'page':undefined} onClick={()=>setTab(x.name)}>{x.label}</button>)}</nav>}
- <div className={'dashboard-panels layout-'+layout.mode} style={{gap:d.dashboard_gap,gridTemplateColumns:`repeat(${layout.columns},minmax(0,1fr))`,height:(!layout.mobile||layout.mode==='tabs')&&layout.availableHeight>0?layout.availableHeight:undefined,gridAutoRows:layout.mode==='tabs'?'minmax(0,1fr)':!layout.mobile?`minmax(${d.dashboard_height}px,1fr)`:d.dashboard_height+'px'} as React.CSSProperties}>
+ <div className={'dashboard-panels layout-'+layout.mode} style={{gap:d.dashboard_gap,gridTemplateColumns:`repeat(${layout.columns},minmax(0,1fr))`,height:layout.mode==='tabs'&&layout.availableHeight>0?layout.availableHeight:undefined,gridAutoRows:layout.mode==='tabs'?'minmax(0,1fr)':`minmax(${d.dashboard_height}px,auto)`} as React.CSSProperties}>
  {(layout.mode==='tabs'?(selected?[selected]:[]):children).map(child=>{
   const span=dashboardPanelSpan(d.dashboard_panel_sizes[child.name],layout);
   const hideHeader=hiddenHeaders.includes(child.name);
@@ -120,8 +124,9 @@ function Dashboard(props:Props){
   const chartExpRef=isChart&&!hideHeader?getExportRef(child.name):undefined;
   const childSearch=!searchViews.length||searchViews.includes(child.name)?settledSearch:'';
   const sharedKey=`${child.table_name}::${child.slice_name||''}`;
+  const isTabs=layout.mode==='tabs';
   const isTreemap=isChart&&(child.display?.chart_type==='treemap');
-  return <article className="dashboard-panel" key={child.name} data-dashboard-panel={child.name} style={{height:'100%',gridColumn:'span '+span.columns,gridRow:'span '+span.rows}}>
+  return <article className={`dashboard-panel ${isChart&&!isTabs?'is-chart-panel':''}`} key={child.name} data-dashboard-panel={child.name} style={{height:isTabs?'100%':(isChart?'auto':`${d.dashboard_height*span.rows}px`),minHeight:!isTabs&&isChart?`${d.dashboard_height}px`:undefined,gridColumn:'span '+span.columns,gridRow:'span '+span.rows}}>
   {!hideHeader&&<header className="dashboard-panel-heading">
     <button type="button" className="dashboard-panel-title" onClick={()=>props.onNavigate?.(child)} title={child.label}>{child.label}</button>
     <div className="dashboard-panel-actions">
@@ -134,4 +139,4 @@ function Dashboard(props:Props){
  </section>;
 }
 
-export default function RuntimeViewRenderer(props:Props){return props.runtimeView?.kind==='custom'?<CustomRuntimeView {...props} renderEmbedded={child=><RuntimeViewRenderer {...props} table={child.table_name} runtimeView={child} initialRow={undefined} initialValues={undefined} onReady={undefined} registerNavigationGuard={undefined} onScreenChange={undefined} onNavigate={(next,id,values)=>props.onNavigate?.(next,id,values,props.runtimeView)} onOpenReference={(table,id,kind)=>props.onOpenReference?.(table,id,kind,props.runtimeView)}/>}/>:  props.runtimeView?.kind==='dashboard'?<Dashboard {...props}/>:['map','chart','calendar'].includes(props.runtimeView?.kind||'')?<SpecialRuntimeView {...props}/>:<RuntimeTable {...props}/>;}
+export default function RuntimeViewRenderer(props:Props){return props.runtimeView?.kind==='custom'?<CustomRuntimeView {...props} renderEmbedded={child=><RuntimeViewRenderer {...props} table={child.table_name} runtimeView={child} initialRow={undefined} initialValues={undefined} onReady={undefined} registerNavigationGuard={undefined} onScreenChange={undefined} onNavigate={(next,id,values)=>props.onNavigate?.(next,id,values,props.runtimeView)} onOpenReference={(table,id,kind)=>props.onOpenReference?.(table,id,kind,props.runtimeView)}/>}/>:  props.runtimeView?.kind==='dashboard'?<Dashboard {...props}/>:props.runtimeView?.kind==='kanban'?<RuntimeKanban {...props}/>:props.runtimeView?.kind==='gallery'?<RuntimeGallery {...props}/>:props.runtimeView?.kind==='timeline'?<RuntimeTimeline {...props}/>:props.runtimeView?.kind==='pivot'?<RuntimePivot {...props}/>:['map','chart','calendar'].includes(props.runtimeView?.kind||'')?<SpecialRuntimeView {...props}/>:<RuntimeTable {...props}/>;}

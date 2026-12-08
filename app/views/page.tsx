@@ -27,11 +27,13 @@ import Icon, { IconName } from "@/app/components/Icon";
 import type { Slice } from "@/lib/automation";
 import { useAuth } from "@/app/components/AuthProvider";
 import { aiViewDraft } from "@/lib/ai-view-draft";
+import PublicFormManager from "@/app/components/PublicFormManager";
 type Table = { name: string; label: string; columns: Column[]; related?: RelatedList[] };
-const kindIcon = (kind: string): IconName => kind === "map" ? "map" : kind === "chart" ? "chart-bar" : kind === "calendar" ? "calendar" : ["dashboard","custom"].includes(kind) ? "grid" : kind === "table" ? "table" : kind === "form" ? "edit" : kind === "detail" ? "eye" : "list";
+const kindIcon = (kind: string): IconName => kind === "map" ? "map" : kind === "chart" ? "chart-bar" : kind === "calendar" ? "calendar" : kind === "timeline" ? "clock" : kind === "gallery" ? "image" : kind === "pivot" ? "table" : kind === "kanban" ? "folder" : ["dashboard","custom"].includes(kind) ? "grid" : kind === "table" ? "table" : kind === "form" ? "edit" : kind === "detail" ? "eye" : "list";
 export default function ViewsPage() {
   const { workspace } = useAuth();
   const [ordering,setOrdering]=useState<string|null>(null);
+  const [publicFormsOpen,setPublicFormsOpen]=useState(false);
   const [designing,setDesigning]=useState(false),[customPreviewRequest,setCustomPreviewRequest]=useState(0);
   const [editorTab, setEditorTab] = useState("settings");
   const [slices, setSlices] = useState<Slice[]>([]);
@@ -109,8 +111,9 @@ export default function ViewsPage() {
   function showPreview() { if (!draft) return; setPreview(draft.name); setMobileTab("preview"); }
   const leave = (event: React.MouseEvent, href: string) => { if (dirty) { event.preventDefault(); guard(() => { location.href = href; }); } };
   return <div className="view-designer">
+    {publicFormsOpen&&<PublicFormManager tables={tables} onClose={()=>setPublicFormsOpen(false)}/>}
     {ordering&&<MenuOrderDialog position={ordering} views={views} onClose={()=>setOrdering(null)} onSaved={async()=>{const all=await load();const saved=all.find(v=>v.name===draft?.name);if(saved){setDraft(saved);setOriginal(JSON.stringify(saved));}setRevision(n=>n+1);setNotice("บันทึกลำดับเมนูแล้ว");}}/>}
-    <header className="designer-header"><h2 className="view-section-title">View</h2><div className="designer-save-state" role="status">{notice || (dirty ? "มีการแก้ไขที่ยังไม่บันทึก" : loaded ? "บันทึกการตั้งค่าแล้ว" : "กำลังโหลด…")}</div><Link className="button" href="/readiness" onClick={e=>leave(e,"/readiness")}>ตรวจความพร้อมก่อนเผยแพร่</Link><button type="button" disabled={busy || !changed} onClick={resetChanges}>ย้อนกลับการแก้ไข</button><button className="primary view-save-button" aria-label={busy?"กำลังบันทึก":"บันทึก View"} aria-busy={busy} disabled={busy || !dirty} onClick={save}><span className="view-save-label" aria-hidden={busy}><Icon name="check"/>บันทึก View</span>{busy&&<span className="app-loading-spinner view-save-spinner" aria-hidden="true"/>}</button></header>
+    <header className="designer-header"><h2 className="view-section-title">View</h2><div className="designer-save-state" role="status">{notice || (dirty ? "มีการแก้ไขที่ยังไม่บันทึก" : loaded ? "บันทึกการตั้งค่าแล้ว" : "กำลังโหลด…")}</div><button type="button" onClick={()=>setPublicFormsOpen(true)}><Icon name="external"/>ฟอร์มสาธารณะ</button><Link className="button" href="/readiness" onClick={e=>leave(e,"/readiness")}>ตรวจความพร้อมก่อนเผยแพร่</Link><button type="button" disabled={busy || !changed} onClick={resetChanges}>ย้อนกลับการแก้ไข</button><button className="primary view-save-button" aria-label={busy?"กำลังบันทึก":"บันทึก View"} aria-busy={busy} disabled={busy || !dirty} onClick={save}><span className="view-save-label" aria-hidden={busy}><Icon name="check"/>บันทึก View</span>{busy&&<span className="app-loading-spinner view-save-spinner" aria-hidden="true"/>}</button></header>
     <div className="designer-mobile-tabs" role="tablist" aria-label="พื้นที่จัดการ View">{[["views", "รายการ View"], ["editor", "ตั้งค่า View"], ["preview", "Preview"]].map(([key, label]) => <button key={key} role="tab" aria-selected={mobileTab === key} onClick={() => setMobileTab(key)}>{label}</button>)}</div>
     <aside className={`designer-view-list ${mobileTab === "views" ? "mobile-active" : ""}`} aria-label="รายการ View"><div className="designer-list-heading"><h1>Views</h1><span className="badge">{sidebarViews.length}</span></div><div className="designer-view-search"><Icon name="search" width="16" height="16"/><input aria-label="ค้นหา View" placeholder="ค้นหา View…" value={query} onChange={e => setQuery(e.target.value)}/></div>
       {!loaded ? <AppLoading compact/> : VIEW_CATEGORIES.map(([position, title]) => <section key={position} className="designer-nav-group"><div className="designer-group-heading"><h2>{title}</h2>{["primary","menu"].includes(position)&&<button type="button" className="icon-button" title={"จัดลำดับ "+title} aria-label={"จัดลำดับ "+title} disabled={busy||!views.some(v=>v.position===position)} onClick={()=>guard(()=>setOrdering(position))}><Icon name="list" width="16" height="16"/></button>}{position!=="system"&&<button className="icon-button" disabled={busy || position==="inline" && !tables.some(t=>t.columns.some(c=>c.type==="ref" && !c.is_virtual))} aria-label={`เพิ่ม ${title}`} title={`เพิ่ม ${title}`} onClick={() => add(position)}><Icon name="plus" width="17" height="17"/></button>}</div>
@@ -141,6 +144,27 @@ export default function ViewsPage() {
         <details className="designer-options"><summary>การแสดงผล</summary>
         {field("ไอคอน", "แสดงข้างชื่อ View ในแถบนำทางและเมนู", <IconPicker value={draft.icon || ""} automatic={kindIcon(draft.kind)} disabled={busy} onChange={icon => update({ icon })}/>)}
         {field("ชื่อที่แสดง (Display Name)", "ชื่อในเมนูและหัวหน้า เลือกข้อความหรือสูตรได้ โดยไม่เปลี่ยนชื่อในระบบ", <ViewDisplayNameEditor value={draft.display||{}} label={draft.label} tables={tables} disabled={busy} onChange={patch=>update({display:{...draft.display,...patch}})}/>)}
+        {["primary","menu"].includes(draft.position)&&!["dashboard","custom"].includes(draft.kind)&&field("ตัวเลขแจ้งเตือนหลังเมนู (Badge)", "แสดงตัวเลขจำนวนข้อมูลด้านหลังเมนูหรือมุมไอคอน (อัปเดตอัตโนมัติ)", <div style={{display:"flex",flexDirection:"column",gap:8}}>
+          <SearchSelect aria-label="รูปแบบ Badge เมนู" disabled={busy} value={draft.display?.badge_mode||"none"} onChange={e=>update({display:{...draft.display,badge_mode:e.target.value as "none"|"view_rows"|"slice",...(e.target.value!=="slice"?{badge_slice:""}:{})}})}>
+            <option value="none">ไม่แสดง</option>
+            <option value="view_rows">นับจำนวนข้อมูลทั้งหมดของ View นี้</option>
+            <option value="slice">นับจาก Slice เฉพาะ (เช่น งานค้าง / รออนุมัติ)</option>
+          </SearchSelect>
+          {draft.display?.badge_mode==="slice"&&<SearchSelect aria-label="Slice สำหรับนับ Badge" disabled={busy} value={draft.display?.badge_slice||""} onChange={e=>update({display:{...draft.display,badge_slice:e.target.value}})}>
+            <option value="">-- เลือก Slice --</option>
+            {slices.filter(s=>s.table_name===draft.table_name).map(s=><option key={s.name} value={s.name}>{s.label}</option>)}
+          </SearchSelect>}
+          {draft.display?.badge_mode&&draft.display.badge_mode!=="none"&&<div className="designer-control-pair">
+            <SearchSelect aria-label="สีของ Badge เมนู" disabled={busy} value={draft.display?.badge_color||"neutral"} onChange={e=>update({display:{...draft.display,badge_color:e.target.value as "neutral"|"red"|"blue"|"amber"|"green"}})}>
+              <option value="neutral">สีเทาเรียบ (ตามธีม)</option>
+              <option value="red">สีแดง (เตือนด่วน)</option>
+              <option value="blue">สีน้ำเงิน</option>
+              <option value="amber">สีเหลืองอำพัน</option>
+              <option value="green">สีเขียว</option>
+            </SearchSelect>
+            <label style={{display:"flex",alignItems:"center",gap:6,fontSize:12}}><input type="checkbox" disabled={busy} checked={draft.display?.badge_hide_zero!==false} onChange={e=>update({display:{...draft.display,badge_hide_zero:e.target.checked}})}/>ซ่อนเมื่อเป็น 0</label>
+          </div>}
+        </div>)}
         {field("แสดงเมื่อ (Show_If)", "สูตรเป็น TRUE จึงแสดง View ในแอป ว่าง = แสดงเสมอ", <ViewConditionEditor value={draft.show_if || ""} tables={tables} disabled={busy} onChange={show_if => update({ show_if })}/>)}
         </details>
         <details className="designer-options"><summary>การตั้งค่าเพิ่มเติม</summary><p className="hint">Reference View ใช้เปิดรายละเอียดและฟอร์ม ถ้ามีหลาย View ชนิดเดียวกันของตารางเดียวกัน จะใช้ View ลำดับน้อยที่สุด ฟอร์มตรวจทุกช่องก่อนบันทึก และแสดงช่องที่จำเป็นต้องกรอกเพิ่มให้</p><div className="designer-options-actions">{!fresh && <button className="danger" disabled={busy} onClick={() => { setErr(""); setDeleting(draft); }}><Icon name="trash"/>ลบ View นี้</button>}{!fresh&&<button type="button" disabled={busy} onClick={copyView}><Icon name="copy"/>Copy View</button>}<button disabled={busy || !dirty} onClick={() => guard(() => { const saved = views.find(v => v.name === draft.name); if (saved) open(saved); else if (views[0]) open(views[0]); else { setDraft(null); setFresh(false); } })}>ยกเลิกการแก้ไข</button></div></details>

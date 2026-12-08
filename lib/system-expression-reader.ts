@@ -4,6 +4,8 @@ import {IDENT,normalizeValue,refTablesOf} from './columns';
 import type {DatabaseFilter,DatabaseSession} from './database-core';
 import {evaluateAsyncExpression,type AsyncAggregateContext,type AsyncAggregateOp,type AsyncExpressionReader} from './async-expression';
 import {parseExpression,references,type ExpressionTable,type RelatedReadScope,type Value} from './expression';
+import {isSystemFormulaTable} from './formula-system-schema';
+import {systemFormulaData} from './system-formula-data';
 import {systemManagedTableColumns,systemRowPredicate,type ManagedRuntimeContext} from './system-managed-runtime';
 import {compileSliceNodeToSqlFilters} from './system-slice-sql';
 import {systemExpressionUser} from './system-user-settings';
@@ -47,6 +49,26 @@ export function systemExpressionReader(session:DatabaseSession,context:ManagedRu
   }
   let totalRows=0,totalReads=0;
   let actor:ReturnType<typeof systemExpressionUser>|undefined;
+  let systemDataPromise:Promise<Record<string,ExpressionTable>>|undefined;
+  async function readSystemTable(name:string,requested?:string[],id?:number,eqFilter?:{column:string;value:string|number|boolean|null}):Promise<ExpressionTable>{
+    const tables=await (systemDataPromise??=systemFormulaData(session,context.application.id));
+    const data=tables[name];
+    if(!data)throw new AuthError('ไม่พบตารางระบบในสูตร',404);
+    for(const field of requested||[]){
+      if(field!=='id'&&!data.columns.includes(field))throw new AuthError(`ไม่พบคอลัมน์ [${field}] ในตาราง ${name}`,409);
+    }
+    let rows=data.rows;
+    if(id!==undefined)rows=rows.filter(r=>String(r.id)===String(id));
+    if(eqFilter){
+      const fv=eqFilter.value;
+      rows=rows.filter(r=>{
+        const v=r[eqFilter.column];
+        if(fv===null)return v===null||v===undefined||v==='';
+        return String(v??'')===String(fv);
+      });
+    }
+    return {...data,rows};
+  }
   const reader:AsyncExpressionReader={
     table:(name,columns)=>read(name,columns),
     reference:(name,column,id)=>read(name,[column],id),
@@ -130,6 +152,11 @@ export function systemExpressionReader(session:DatabaseSession,context:ManagedRu
     return out;
   }
   async function readFiltered(name:string,requested:string[],filterColumn:string,filterValue:Value):Promise<ExpressionTable|undefined>{
+    if(isSystemFormulaTable(name)){
+      if(Array.isArray(filterValue))return undefined;
+      const dbVal=filterValue===null||filterValue===undefined||filterValue===''?null:(filterValue as string|number|boolean);
+      return readSystemTable(name,requested,undefined,{column:filterColumn,value:dbVal});
+    }
     if(!IDENT.test(name)||!tableAccess(context.access,name).read)return undefined;
     if(Array.isArray(filterValue))return undefined;
     const columns=await cachedColumns(name);
@@ -155,6 +182,10 @@ export function systemExpressionReader(session:DatabaseSession,context:ManagedRu
     return read(name,requested,undefined,undefined,{column:filterColumn,value:dbVal});
   }
   async function read(name:string,requested?:string[],id?:number,scope?:RelatedReadScope,eqFilter?:{column:string;value:string|number|boolean|null}):Promise<ExpressionTable>{
+    if(isSystemFormulaTable(name)){
+      if(scope)throw new AuthError('ตารางระบบไม่รองรับ Related',409);
+      return readSystemTable(name,requested,id,eqFilter);
+    }
     const sortedRequested=requested?[...new Set(requested)].sort():undefined;
     const canonicalScope=scope?{
       ownerTable:scope.ownerTable,

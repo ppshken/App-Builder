@@ -4,6 +4,8 @@ export async function register(){
     if(isUniversalPostgresRuntime()){
       const {startSystemAutomationWorker}=await import('./lib/system-automation-engine');
       startSystemAutomationWorker(async()=>(await getSystemRuntime()).database);
+      const {startScheduledReportWorker}=await import('./lib/scheduled-reports');
+      startScheduledReportWorker();
       const directory=process.env.SYSTEM_BACKUP_DIR?.trim();
       if(directory&&process.env.SYSTEM_BACKUP_KEY?.trim()){
         const {resolve}=await import('node:path');

@@ -11,11 +11,11 @@ import {applicationEq as eq} from './system-application-access';
 import {hydrateSystemColumn,systemManagedTableColumns,type ManagedRuntimeContext} from './system-managed-runtime';
 import {enqueueSystemManualWorkflow} from './system-automation-engine';
 import {assertUniqueColumn} from './unique';
-import {webhookUrl,type Workflow} from './workflow-config';
+import {NOTIFY_CHANNELS,webhookUrl,type NotifyChannel,type Workflow} from './workflow-config';
 import {systemViewExpressions} from './system-view-expressions';
 import type {AppView} from './views';
 
-const VIEW_KINDS=new Set(['table','form','detail','deck','card','calendar','chart','map','dashboard','custom']);
+const VIEW_KINDS=new Set(['table','list','form','detail','deck','card','calendar','chart','map','dashboard','custom','kanban','gallery','timeline','pivot']);
 const VIEW_POSITIONS=new Set(['primary','menu','ref','inline']);
 
 function requireBuilder(context:ManagedRuntimeContext){
@@ -1113,6 +1113,19 @@ export async function saveSystemWorkflow(session:DatabaseSession,context:Managed
       const viewName=typeof step.view_name==='string'?step.view_name.trim():'';
       if(viewName&&!IDENT.test(viewName))throw new AuthError('ชื่อ View สำหรับ Push ไม่ถูกต้อง');
       steps.push({kind:'push',recipients_expr:recipientsExpr,title_expr:titleExpr,body_expr:bodyExpr,view_name:viewName});
+    }else if(step.kind==='notify'){
+      if(execution==='save')throw new AuthError('การแจ้งเตือนต้องใช้การทำงานเบื้องหลัง');
+      const channel=String(step.channel||'');
+      if(!Object.hasOwn(NOTIFY_CHANNELS,channel))throw new AuthError('เลือกช่องทางแจ้งเตือน กระดิ่งในแอป, LINE, Telegram หรือ Email');
+      const secretKey=channel==='in_app'?'':(typeof step.secret_key==='string'?step.secret_key.trim():'');
+      if(channel!=='in_app'&&(!secretKey||!/^[A-Z][A-Z0-9_]{1,63}$/.test(secretKey)))throw new AuthError('ชื่อค่าลับต้องเป็นตัวพิมพ์ใหญ่ เช่น LINE_CHANNEL_TOKEN หรือ TELEGRAM_BOT_TOKEN');
+      if(secretKey&&['NOCODE_API_CREDENTIALS','NOCODE_PUSH_PRIVATE_KEY','SYSTEM_BACKUP_KEY'].includes(secretKey))throw new AuthError('ใช้ค่าลับระบบนี้ในขั้นตอนแจ้งเตือนไม่ได้');
+      const targetExpr=parseFormula(step.target_expr,'สูตรผู้รับแจ้งเตือน',false);
+      const titleExpr=parseFormula(step.title_expr??'','สูตรหัวข้อแจ้งเตือน',true);
+      const bodyExpr=parseFormula(step.body_expr,'สูตรข้อความแจ้งเตือน',false);
+      const viewName=typeof step.view_name==='string'?step.view_name.trim():'';
+      if(viewName&&!IDENT.test(viewName))throw new AuthError('ชื่อ View สำหรับลิงก์แจ้งเตือนไม่ถูกต้อง');
+      steps.push({kind:'notify',channel:channel as NotifyChannel,secret_key:secretKey,target_expr:targetExpr,title_expr:titleExpr,body_expr:bodyExpr,view_name:viewName,line_flex:step.line_flex===true});
     }else{
       throw new AuthError('ขั้นตอน Automation ประเภทนี้ยังไม่รองรับในรุ่นนี้',409);
     }

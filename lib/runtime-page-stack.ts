@@ -1,5 +1,5 @@
 import type {AppView} from "./views";
-export const isPageSource=(kind:string)=>["list","table","custom","map","chart","calendar","dashboard"].includes(kind);
+export const isPageSource=(kind:string)=>["list","table","custom","map","chart","calendar","dashboard","kanban","gallery","timeline","pivot"].includes(kind);
 export type PageEntry={view:string;row?:number;depth:number;title?:string};
 export function readPageTrail(value:unknown):PageEntry[]{return Array.isArray(value)?value.filter(e=>e&&typeof e.view==="string"&&/^[a-z][a-z0-9_]{0,40}$/.test(e.view)&&Number.isSafeInteger(e.depth)&&e.depth>=0&&(e.row===undefined||Number.isSafeInteger(e.row)&&e.row>0)&&(e.title===undefined||typeof e.title==="string")).slice(-32):[];}
 export function appendPageTrail(trail:PageEntry[],current:PageEntry,next:{view:AppView;row?:number},source?:AppView){if(!["detail","form"].includes(next.view.kind)&&!next.row)return [];if(source){const index=trail.findIndex(e=>e.view===source.name&&!e.row);return index>=0?trail.slice(0,index+1):[{view:source.name,depth:current.depth,title:source.label}];}return [...trail,current].slice(-32);}

@@ -117,10 +117,13 @@ export function validateSpecialView(kind:string,d:ViewDisplay,views:{name:string
   if(kind==='map'&&!d.map_location&&(!d.map_lat||!d.map_lng||d.map_lat===d.map_lng))throw Error('แผนที่: เลือกคอลัมน์พิกัด (Lat, Long)');
   if(kind==='chart'&&(!d.chart_category||(d.chart_aggregate||'count')!=='count'&&!d.chart_value))throw Error('กราฟ: เลือกคอลัมน์แบ่งกลุ่ม และเลือกค่าตัวเลขเมื่อใช้การรวมยอด');
   if(kind==='calendar'&&!d.calendar_start)throw Error('ปฏิทิน: เลือกคอลัมน์วันเริ่ม');
+  if(kind==='kanban'&&!d.kanban_column)throw Error('Kanban: กรุณาเลือกคอลัมน์ที่ใช้แบ่งสถานะ (เช่น สถานะ / ขั้นตอน)');
+  if(kind==='timeline'&&!d.timeline_start)throw Error('Timeline: กรุณาเลือกคอลัมน์วันเริ่ม');
+  if(kind==='pivot'&&(!d.pivot_row||!d.pivot_col))throw Error('Pivot: กรุณาเลือกคอลัมน์แถวและคอลัมน์หัวตาราง');
   if(kind==='dashboard'){
     if(Object.keys(d.dashboard_panel_sizes||{}).some(name=>!d.dashboard_views?.includes(name)))throw Error('กำหนดขนาดได้เฉพาะ View ที่เลือกในแดชบอร์ด');
     if(!d.dashboard_views?.length)throw Error('แดชบอร์ด: เลือกอย่างน้อย 1 View');
-    for(const child of d.dashboard_views)if(child===name||!views.some(v=>v.name===child&&['list','table','map','chart','calendar'].includes(v.kind)&&v.position!=='inline'))throw Error('แดชบอร์ดเลือกได้เฉพาะรายการ ตาราง แผนที่ กราฟ หรือปฏิทินที่มีอยู่ และห้ามซ้อนแดชบอร์ด');
+    for(const child of d.dashboard_views)if(child===name||!views.some(v=>v.name===child&&['list','table','map','chart','calendar','kanban','gallery','timeline','pivot'].includes(v.kind)&&v.position!=='inline'))throw Error('แดชบอร์ดเลือกได้เฉพาะรายการ ตาราง แผนที่ กราฟ ปฏิทิน คัมบัง แกลเลอรี ไทม์ไลน์ หรือตารางสรุปที่มีอยู่ และห้ามซ้อนแดชบอร์ด');
     const selected=new Set(d.dashboard_views);
     for(const t of d.dashboard_date_filter?.targets||[])if(!selected.has(t.view))throw Error('ตัวกรองวันที่: เลือกได้เฉพาะ View ที่อยู่ในแดชบอร์ด');
     for(const f of d.dashboard_dropdown_filters||[])for(const t of f.targets||[])if(!selected.has(t.view))throw Error(`ตัวกรอง "${f.label||f.id}": เลือกได้เฉพาะ View ที่อยู่ในแดชบอร์ด`);
