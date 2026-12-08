@@ -46,6 +46,41 @@
  .runtime-app>.runtime-menu .runtime-account small{font-size:calc(10px * var(--font-scale,1));margin:4px 0;padding:0 10px;line-height:16px}
 }
 .runtime-app:not(.runtime-desktop) > main { top:var(--runtime-header-height); }
+.runtime-app .data-panel[data-sticky-groups] {
+ --runtime-group-sticky-inset:var(--runtime-group-controls-height,0px);
+ --runtime-group-bottom-inset:var(--runtime-pagination-height);
+}
+.runtime-app.runtime-desktop .data-panel[data-sticky-groups] {
+ --runtime-group-sticky-inset:calc(var(--runtime-header-height) + var(--runtime-group-controls-height,0px));
+}
+.runtime-app:is(:not(.runtime-desktop),.runtime-bottom-nav) .data-panel[data-sticky-groups] {
+ --runtime-group-bottom-inset:calc(var(--runtime-pagination-height) + var(--runtime-nav-height,var(--runtime-default-nav-height)));
+}
+.runtime-app.runtime-desktop > main:has(.runtime-route:not([hidden]) > .runtime-content > div:not([hidden]) > .data-panel[data-sticky-groups]) {
+ padding-bottom:calc(var(--runtime-pagination-height) + var(--runtime-group-page-nav,0px) + 8px);
+}
+.runtime-app.runtime-desktop.runtime-bottom-nav {
+ --runtime-group-page-nav:var(--runtime-nav-height,var(--runtime-default-nav-height));
+}
+.runtime-app .data-panel[data-sticky-groups] > .runtime-group-layout {
+ overflow:visible;
+}
+.runtime-app .data-panel[data-sticky-groups] > .runtime-group-layout > :is(.runtime-group-desktop,.runtime-group-mobile) {
+ position:sticky;
+ top:var(--runtime-group-sticky-inset);
+ align-self:start;
+ max-block-size:max(0px,calc(100dvh - var(--runtime-header-height) - var(--runtime-group-controls-height,0px) - var(--runtime-group-bottom-inset) - 8px));
+ overflow:auto;
+ overscroll-behavior-y:contain;
+ background:var(--panel);
+ z-index:12;
+}
+@media(max-width:767px){
+ .runtime-app .data-panel[data-sticky-groups] > .runtime-group-layout > .runtime-group-mobile {
+  align-self:stretch;
+  flex-shrink:0;
+ }
+}
 .runtime-app .data-pagination { min-height:var(--runtime-pagination-height); }
 .data-pagination{padding:4px 10px;gap:6px}
 .runtime-app .data-pagination{padding:4px 10px;gap:6px}

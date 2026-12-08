@@ -43,6 +43,11 @@ function Dashboard(props:Props){
  const getExportRef=(name:string)=>{if(!exportRefs.current[name])exportRefs.current[name]={current:null};return exportRefs.current[name];};
 
  const children=useMemo(()=>d.dashboard_views.flatMap(name=>{const found=props.views.find(x=>x.name===name&&['list','table','map','chart','calendar'].includes(x.kind)&&x.position!=='inline');return found?[found]:[];}),[d.dashboard_views,props.views]);
+ const panelSpans=children.map(child=>dashboardPanelSpan(d.dashboard_panel_sizes[child.name],layout));
+ const fitGrid=layout.mode==='grid'&&children.length>0
+   &&children.every(child=>child.kind==='list'||child.kind==='table')
+   &&panelSpans.reduce((width,span)=>width+span.columns,0)<=layout.columns;
+ const fitHeight=(layout.mode==='tabs'||fitGrid)&&layout.availableHeight>0;
  const [settledSearch,setSettledSearch]=useState(search);
  useEffect(()=>{const timer=setTimeout(()=>setSettledSearch(search),250);return ()=>clearTimeout(timer);},[search]);
 
@@ -101,7 +106,7 @@ function Dashboard(props:Props){
  useEffect(()=>props.onReady?.(),[props.onReady]);
  useEffect(()=>{props.onScreenChange?.(v.name,false);},[v.name,props.onScreenChange]);
 
- return <section ref={layout.ref} className="dashboard-view" aria-label={v.label} data-dashboard-layout={layout.mode} data-dashboard-columns={layout.columns}>
+ return <section ref={layout.ref} className="dashboard-view" aria-label={v.label} data-dashboard-layout={layout.mode} data-dashboard-columns={layout.columns} data-dashboard-fit={fitHeight||undefined}>
  <div className="dashboard-sticky-bar">
  <div className="dashboard-search-row">
  <div className="dashboard-search search-box"><Icon name="search"/><input aria-label="ค้นหาทุก View ใน Dashboard" placeholder="ค้นหาข้อมูลทุก View ใน Dashboard…" value={search} onChange={e=>setSearch(e.target.value)}/></div>
@@ -116,7 +121,7 @@ function Dashboard(props:Props){
 
  {!children.length&&<p className="empty-state">ยังไม่มีหน้าที่แสดงได้ กรุณาเลือก View และตรวจสิทธิ์หรือ Show_If</p>}
  {layout.mode==='tabs'&&children.length>0&&<nav className="dashboard-tabs" aria-label="หน้าในแดชบอร์ด">{children.map(x=><button type="button" key={x.name} aria-current={selected?.name===x.name?'page':undefined} onClick={()=>setTab(x.name)}>{x.label}</button>)}</nav>}
- <div className={'dashboard-panels layout-'+layout.mode} style={{gap:d.dashboard_gap,gridTemplateColumns:`repeat(${layout.columns},minmax(0,1fr))`,height:layout.mode==='tabs'&&layout.availableHeight>0?layout.availableHeight:undefined,gridAutoRows:layout.mode==='tabs'?'minmax(0,1fr)':`minmax(${d.dashboard_height}px,auto)`} as React.CSSProperties}>
+ <div className={'dashboard-panels layout-'+layout.mode} style={{gap:d.dashboard_gap,gridTemplateColumns:`repeat(${layout.columns},minmax(0,1fr))`,height:fitHeight?layout.availableHeight:undefined,gridAutoRows:layout.mode==='tabs'||fitHeight?'minmax(0,1fr)':`minmax(${d.dashboard_height}px,auto)`} as React.CSSProperties}>
  {(layout.mode==='tabs'?(selected?[selected]:[]):children).map(child=>{
   const span=dashboardPanelSpan(d.dashboard_panel_sizes[child.name],layout);
   const hideHeader=hiddenHeaders.includes(child.name);
@@ -126,7 +131,7 @@ function Dashboard(props:Props){
   const sharedKey=`${child.table_name}::${child.slice_name||''}`;
   const isTabs=layout.mode==='tabs';
   const isTreemap=isChart&&(child.display?.chart_type==='treemap');
-  return <article className={`dashboard-panel ${isChart&&!isTabs?'is-chart-panel':''}`} key={child.name} data-dashboard-panel={child.name} style={{height:isTabs?'100%':(isChart?'auto':`${d.dashboard_height*span.rows}px`),minHeight:!isTabs&&isChart?`${d.dashboard_height}px`:undefined,gridColumn:'span '+span.columns,gridRow:'span '+span.rows}}>
+  return <article className={`dashboard-panel ${isChart&&!isTabs?'is-chart-panel':''}`} key={child.name} data-dashboard-panel={child.name} style={{height:isTabs||fitHeight?'100%':(isChart?'auto':`${d.dashboard_height*span.rows}px`),minHeight:!isTabs&&isChart?`${d.dashboard_height}px`:undefined,gridColumn:'span '+span.columns,gridRow:'span '+span.rows}}>
   {!hideHeader&&<header className="dashboard-panel-heading">
     <button type="button" className="dashboard-panel-title" onClick={()=>props.onNavigate?.(child)} title={child.label}>{child.label}</button>
     <div className="dashboard-panel-actions">

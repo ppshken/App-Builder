@@ -1,0 +1,49 @@
+# Local administration tools. Use with compose.yaml and .env.docker.
+services:
+  pgadmin:
+    image: ${PGADMIN_IMAGE:-dpage/pgadmin4:9.19}
+    restart: unless-stopped
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        # pgAdmin resolves certificate paths inside the login's storage directory.
+        user_storage="/var/lib/pgadmin/storage/$$(printf '%s' "$$PGADMIN_DEFAULT_EMAIL" | tr '@' '_')"
+        umask 077
+        mkdir -p "$$user_storage/tls"
+        cp /tls/server.crt "$$user_storage/tls/server.crt"
+        exec /entrypoint.sh
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:-admin@example.com}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:?Set PGADMIN_DEFAULT_PASSWORD in .env.docker}
+      PGADMIN_DISABLE_POSTFIX: "1"
+      PGPASS_FILE: /run/secrets/pgadmin_pgpass
+    ports:
+      - "127.0.0.1:${PGADMIN_PORT:-5050}:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+      - ./data/pgadmin-bootstrap/servers.json:/pgadmin4/servers.json:ro
+      - postgres_tls:/tls:ro
+    secrets:
+      - pgadmin_pgpass
+    healthcheck:
+      test: ["CMD", "/venv/bin/python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1/misc/ping', timeout=5)"]
+      interval: 10s
+      timeout: 6s
+      start_period: 60s
+      retries: 12
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  pgadmin_data:
+
+secrets:
+  pgadmin_pgpass:
+    file: ./data/pgadmin-bootstrap/pgpass

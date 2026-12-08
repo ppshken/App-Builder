@@ -1,4 +1,4 @@
-import {references,tableReferences,type ExpressionTable,type ExpressionContext} from "./expression";
+import {formRefSnapshotKey,references,tableReferences,type ExpressionTable,type ExpressionContext} from "./expression";
 import {calculateRow,formState,type Column} from "./columns";
 export type DraftExpressionScope = {
   table:string;column:string;parentId:number|null;editingKey:string;
@@ -7,15 +7,23 @@ export type DraftExpressionScope = {
 // Pending records belong only to this open parent form. Negative IDs are local
 // SELECT identities; they never enter the database or the submitted payload.
 export function withDraftExpressionRows(tables:Record<string,ExpressionTable>,scope?:DraftExpressionScope):Record<string,ExpressionTable> {
-  if(!scope || !tables[scope.table])return tables;
-  const source=tables[scope.table],changedIds=new Set(scope.records.filter(r=>r.id!==undefined).map(r=>r.id));
-  const rows=source.rows.filter(r=>!changedIds.has(Number(r.id)));
-  scope.records.forEach((record,index)=>{
-    if(record.deleted || record.key===scope.editingKey)return;
-    const values={...record.values.__display,...record.values};
-    rows.push({...Object.fromEntries(source.columns.map(name=>[name,values[name]??null])),id:record.id??-(index+1),[scope.column]:scope.parentId});
-  });
-  return {...tables,[scope.table]:{...source,rows}};
+  if(!scope)return tables;
+  const scopedKey=formRefSnapshotKey(scope.table,scope.column,scope.parentId);
+  if(!tables[scope.table]&&!tables[scopedKey])return tables;
+  const out={...tables};
+  const changedIds=new Set(scope.records.filter(r=>r.id!==undefined).map(r=>r.id));
+  for(const key of [scope.table,scopedKey]){
+    const source=tables[key];
+    if(!source)continue;
+    const rows=source.rows.filter(r=>!changedIds.has(Number(r.id)));
+    scope.records.forEach((record,index)=>{
+      if(record.deleted || record.key===scope.editingKey)return;
+      const values={...record.values.__display,...record.values};
+      rows.push({...Object.fromEntries(source.columns.map(name=>[name,values[name]??null])),id:record.id??-(index+1),[scope.column]:scope.parentId});
+    });
+    out[key]={...source,rows};
+  }
+  return out;
 }
 
 // Keep server-generated UNIQUEID/NOW values, but evaluate contextual defaults

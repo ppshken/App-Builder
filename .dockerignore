@@ -37,6 +37,7 @@ server-backups
 .agents
 .npmrc
 .netrc
+/data/
 .DS_Store
 **/.aws
 **/.ssh

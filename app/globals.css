@@ -17577,6 +17577,9 @@ input:is(
 .runtime-app > main:has(> .dashboard-view),
 .runtime-app > main:has(.runtime-route:not([hidden]) > .dashboard-view),
 .runtime-app > main:has(.runtime-background > .dashboard-view){padding-bottom:12px}
+.runtime-app.runtime-desktop.runtime-bottom-nav > main:has(.runtime-route:not([hidden]) > .dashboard-view[data-dashboard-fit="true"]){
+  padding-bottom:12px;
+}
 
 /* Data rows share the natural tallest height; table/group headers remain independent. */
 .record-table table[data-uniform-rows] > tbody > tr:not(.record-group-row) {
@@ -17615,7 +17618,7 @@ input:is(
 .runtime-app:not(.runtime-desktop) > main:has(.runtime-route:not([hidden]) > .dashboard-view[data-dashboard-layout="tabs"]) {
   overflow-y: hidden;
 }
-.dashboard-panels.layout-tabs > .dashboard-panel > .dashboard-panel-body {
+.dashboard-view[data-dashboard-fit="true"] > .dashboard-panels > .dashboard-panel > .dashboard-panel-body {
   overscroll-behavior-y: contain;
 }
 

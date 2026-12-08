@@ -1,9 +1,41 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {resetDependentRefChoices} = require('../.test-build/draft-expression.js');
+const {resetDependentRefChoices, withDraftExpressionRows} = require('../.test-build/draft-expression.js');
+const {evaluateExpression, formRefSelects, formRefSnapshotKey} = require('../.test-build/expression.js');
 const {formState, validateRow} = require('../.test-build/columns.js');
 const now = new Date('2026-10-13T00:00:00Z');
 const column = (name, type, extra = {}) => ({name, label: name, type, ...extra});
+test('a same-table SELECT uses the form Ref scope, including unsaved siblings', () => {
+  const expr = 'SELECT(images[category], [inspection_id] = [_THISROW].[inspection_id])';
+  const physicalRefs = new Set(['inspection_id']);
+  assert.deepEqual(formRefSelects(expr, 'images', physicalRefs), ['inspection_id']);
+  assert.deepEqual(formRefSelects('SELECT(images[category], OR([inspection_id] = [_THISROW].[inspection_id], TRUE))', 'images', physicalRefs), []);
+  const snapshot = (inspection_id, category) => ({
+    key: 'id', columns: ['id', 'inspection_id', 'category'], labels: {},
+    rows: [{id: 1, inspection_id, category}],
+  });
+  const tables = {
+    [formRefSnapshotKey('images', 'inspection_id', 10)]: snapshot(10, 2),
+    [formRefSnapshotKey('images', 'inspection_id', 11)]: snapshot(11, 3),
+  };
+  const withDraft = withDraftExpressionRows(tables, {
+    table: 'images', column: 'inspection_id', parentId: 10, editingKey: 'active',
+    records: [{key:'pending',values:{category:4}},{key:'active',values:{category:5}}],
+  });
+  assert.deepEqual(evaluateExpression(expr, {inspection_id:10}, {tables:withDraft}), ['2','4']);
+  assert.deepEqual(evaluateExpression(expr, {inspection_id:11}, {tables:withDraft}), ['3']);
+  const fields = [
+    column('inspection_id', 'ref', {ref_table:'inspections'}),
+    column('used', 'list', {is_virtual:true,virtual_expr:expr}),
+    column('category', 'ref', {ref_table:'categories',valid_if:'SELECT(categories[id], NOT(IN([id], [_THISROW].[used])))'}),
+  ];
+  const categories={key:'id',columns:['id'],rows:[{id:2},{id:3},{id:4}],labels:{}};
+  const form = formState(fields,{inspection_id:'10'},now,'',{tables:{...withDraft,categories}});
+  assert.deepEqual(form.errors,{});
+  assert.deepEqual(form.choices.category,['3']);
+  assert.throws(() => evaluateExpression('images[category]', {}, {tables:withDraft}), /ไม่พบข้อมูลตาราง images/);
+  assert.throws(() => evaluateExpression(expr, {inspection_id:12}, {tables:withDraft}), /ไม่พบข้อมูลตาราง images/);
+});
 const columns = [
   column('group', 'text'), column('note', 'text'),
   column('derived', 'text', {is_virtual: true, virtual_expr: 'CONCATENATE([group], "x")'}),

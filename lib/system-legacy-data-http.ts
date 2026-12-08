@@ -8,7 +8,7 @@ import {authFailure,authJsonResponse} from './auth-http-response';
 import {assertSameOrigin,cookieToken} from './auth-request';
 import {FORMULA_FIELDS,IDENT,labelImageColumn,labelTextColumn,normalizeValue,refTablesOf,type Column} from './columns';
 import type {DatabaseFilter,DatabaseSession,UniversalDatabase} from './database-core';
-import {asBoolean,directTableReferences,parentSelectReferences,referencePaths,references,relatedReferences,tableReferences,unboundedTableReferences,type ExpressionTable,type Value} from './expression';
+import {asBoolean,directTableReferences,formRefSelects,formRefSnapshotKey,parentSelectReferences,referencePaths,references,relatedReferences,tableReferences,unboundedTableReferences,type ExpressionTable,type Value} from './expression';
 import {isSystemFormulaTable,systemFormulaColumns} from './formula-system-schema';
 import {protectedRequestIdentityOptions} from './request-identity';
 import {applicationEq as eq} from './system-application-access';
@@ -28,6 +28,7 @@ import {eventDays} from './special-view-data';
 import {compileSliceToSqlFilters,type SliceSqlPlan} from './system-slice-sql';
 import {runFormSavedSystemAction} from './system-action-engine';
 import {formulaInputColumns,readMetrics} from './formula-performance';
+import {groupedMemoryPage,parseGrouping} from './grouped-view-page';
 
 function replaceTokens(value:unknown,mapping:Record<string,string>):unknown{
   if(typeof value==='string')return mapping[value]??value;
@@ -164,6 +165,8 @@ async function resolveRefLabelsForRows(
     const reader=systemExpressionReader(session,context);
     const {columns:refSchema}=await systemManagedTableColumns(session,context.application.id,refTable);
     const refPhysical=refSchema.filter(c=>!c.is_virtual);
+    const refReadRule=context.access.owner||context.access.builder?'':context.access.rowRules?.[refTable+':read'];
+    const allowedRef=refReadRule?await systemRowPredicate(session,refReadRule,refPhysical,context.user,context.access):null;
     const labelCol=labelTextColumn(refSchema);
     const imageCol=refSchema.find(c=>c.type==='image'&&c.is_label)?.name??null;
     const decoration=labelCol?await loadRefDecoration(session,context.application.id,refTable,labelCol):undefined;
@@ -182,7 +185,7 @@ async function resolveRefLabelsForRows(
     const needsVirtual=refVirtuals.length>0;
 
     const selectSet=new Set<string>(['id']);
-    if(needsVirtual){
+    if(needsVirtual||allowedRef){
       for(const c of refPhysical)selectSet.add(c.name);
     }else{
       for(const name of requestedNames){
@@ -212,6 +215,7 @@ async function resolveRefLabelsForRows(
     const map=new Map<number,RefResolved>();
 
     for(const raw of rawRefRows){
+      if(allowedRef&&!allowedRef(raw))continue;
       const refId=Number(raw.id);
       if(needsVirtual&&refEvalOpts){
         const refRow:Record<string,Value>={
@@ -264,21 +268,37 @@ function applyRefLabels(enriched:Record<string,unknown>,row:Record<string,Value>
   }
 }
 
+async function groupedPage<T extends Record<string,unknown>>(
+  session:DatabaseSession,context:ManagedRuntimeContext,columns:Column[],rows:T[],
+  grouping:NonNullable<ReturnType<typeof parseGrouping>>,page:number,size:number,
+){
+  const names=grouping.levels.map(level=>level.column);
+  const groupedColumns=columns.filter(column=>names.includes(column.name));
+  const byId=new Map(rows.map(row=>[Number(row.id),row]));
+  const groupRows=rows.map(row=>({
+    id:Number(row.id),
+    ...Object.fromEntries(names.map(name=>[name,row[name] as Value])),
+  }));
+  const labels=await resolveRefLabelsForRows(session,context,groupedColumns,groupRows);
+  for(const row of groupRows)applyRefLabels(row,row,labels);
+  const result=groupedMemoryPage(groupRows,grouping.levels,grouping.path,groupedColumns,page,size);
+  return {...result,rows:result.rows.map(row=>byId.get(Number(row.id))!)};
+}
+
 function neededVirtualColumns(columns:Column[],requested?:Iterable<string>):Column[]{
   const virtuals=columns.filter(c=>c.is_virtual&&c.virtual_expr?.trim());
   if(!requested)return virtuals;
-  const needed=new Set<string>();
-  const queue=[...requested];
-  while(queue.length){
-    const name=queue.shift()!;
-    if(needed.has(name))continue;
-    needed.add(name);
-    const col=virtuals.find(c=>c.name===name);
-    if(col?.virtual_expr){
-      try{for(const dep of references(col.virtual_expr))if(!needed.has(dep))queue.push(dep);}catch{/* ignore */}
-    }
+  const visited=new Set<string>(),ordered:Column[]=[];
+  const byName=new Map(virtuals.map(column=>[column.name,column]));
+  function visit(name:string){
+    const column=byName.get(name);
+    if(!column||visited.has(name))return;
+    visited.add(name);
+    try{for(const dep of references(column.virtual_expr!))visit(dep);}catch{/* ignore */}
+    ordered.push(column);
   }
-  return virtuals.filter(c=>needed.has(c.name));
+  for(const name of requested)visit(name);
+  return ordered;
 }
 
 async function loadVisibleRows(
@@ -514,6 +534,11 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
           }
 
           const singleId=url.searchParams.get('id');
+          let grouping:ReturnType<typeof parseGrouping>;
+          try{
+            grouping=parseGrouping(url.searchParams,columns);
+            if(grouping&&(!url.searchParams.has('page')||singleId!==null))throw new Error('การจัดกลุ่มต้องใช้การแบ่งหน้า');
+          }catch(error){throw new AuthError((error as Error).message,400);}
           const sliceName=url.searchParams.get('slice');
           const q=(url.searchParams.get('q')||'').trim().toLowerCase();
           const sortCol=url.searchParams.get('sort')||'id';
@@ -530,6 +555,7 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
               kind:'select',table:applicationTable(context.application.id,'_slices'),
               columns:['filter_expr'],filters:[eq('name',sliceName),eq('table_name',table)],limit:1,
             })).rows[0];
+              if(!slice)throw new AuthError('ไม่พบ Slice ของตารางนี้ กรุณาเลือก Slice ใหม่',400);
             sliceFilterExpr=String(slice?.filter_expr||'').trim();
             if(sliceFilterExpr){
               sliceSqlPlan=compileSliceToSqlFilters(sliceFilterExpr,columns,{
@@ -545,7 +571,7 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
           }
 
           // Fast SQL pagination + SQL Search, Filter & Slice Pushdown for ANY table size (50k / 300k / 1M+ rows)
-          if(url.searchParams.has('page')&&singleId===null&&(!sliceName||sliceSqlPlan!==null)&&!readRule&&sortIsPhysical&&allFiltersPhysical){
+          if(!grouping&&url.searchParams.has('page')&&singleId===null&&(!sliceName||sliceSqlPlan!==null)&&!readRule&&sortIsPhysical&&allFiltersPhysical){
             const size=Math.max(1,Math.min(200,Number(url.searchParams.get('page_size')||25)));
             if(sliceSqlPlan?.mode==='none'){
               return {rows:[],total:0,page:1,page_size:size,pages:1};
@@ -758,30 +784,35 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
               applyRefLabels(enriched,rowObj,refLabels);
               rows=[enriched];
             }else rows=[];
-          }else if(sliceName&&sliceFilterExpr){
+          }else if(grouping||sliceName&&sliceFilterExpr){
             // Virtual/complex Slice fallback: scan all rows (up to 10k), compute ONLY the virtual
             // columns referenced by sliceFilterExpr, filter, and enrich only the matched rows!
             const rawAll:Record<string,unknown>[]=[];
             let afterId=0;
-            for(;;){
+            const groupedSqlFilters=grouping&&sliceSqlPlan?.mode==='filters'?sliceSqlPlan.filters:[];
+            for(;!grouping||sliceSqlPlan?.mode!=='none';){
               const batch=(await session.execute({
                 kind:'select',table:'t_'+table,
                 columns:['id',...physical.map(c=>c.name)],
                 textColumns:['id',...physical.filter(c=>['ref','user'].includes(c.type)).map(c=>c.name)],
-                filters:afterId>0?[{column:'id',operator:'gt',value:afterId}]:undefined,
+                filters:[...groupedSqlFilters,...(afterId>0?[{column:'id',operator:'gt' as const,value:afterId}]:[])],
                 order:[{column:'id'}],
                 limit:1000,
               })).rows;
               if(!batch.length)break;
               rawAll.push(...batch);
               afterId=Number(batch[batch.length-1].id);
-              if(batch.length<1000||rawAll.length>=10000)break;
+              if(grouping&&rawAll.length>100000)throw new AuthError('ข้อมูลที่ใช้จัดกลุ่มเกิน 100,000 แถว กรุณาจำกัดข้อมูลด้วย Slice',422);
+              if(batch.length<1000||!grouping&&rawAll.length>=10000)break;
             }
             const allowedFn=readRule?await systemRowPredicate(session,readRule,physical,context.user,context.access):null;
             const visibleRaw=allowedFn?rawAll.filter(allowedFn):rawAll;
             let filterRefs:string[]=[];
             try{filterRefs=references(sliceFilterExpr);}catch{/* ignore */}
-            const filterVirtuals=neededVirtualColumns(columns,filterRefs);
+            const groupFields=grouping?.levels.map(level=>level.column)??[];
+            const filterVirtuals=neededVirtualColumns(columns,[
+              ...filterRefs,...(grouping?[...groupFields,sortCol,...filters.map(filter=>filter.column)]:[]),
+            ]);
             const matchedRows:Record<string,Value>[]=[];
             for(const raw of visibleRaw){
               const row:Record<string,Value>={
@@ -792,7 +823,7 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
                 try{row[vc.name]=normalizeValue(vc,await evaluateAsyncExpression(vc.virtual_expr!,row,reader,evalOpts));}
                 catch{row[vc.name]=null;}
               }
-              if(asBoolean(await evaluateAsyncExpression(sliceFilterExpr,row,reader,evalOpts))){
+              if(!sliceFilterExpr||asBoolean(await evaluateAsyncExpression(sliceFilterExpr,row,reader,evalOpts))){
                 matchedRows.push(row);
               }
             }
@@ -814,11 +845,13 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
                 if(typeof av==='number'&&typeof bv==='number')return (av-bv)*sortDir;
                 return String(av).localeCompare(String(bv),'th')*sortDir;
               });
-              const size=Math.min(100,Math.max(10,Number(url.searchParams.get('page_size')||25)));
-              const total=pageCandidates.length;
+              const size=grouping?Math.max(1,Math.min(200,Number(url.searchParams.get('page_size')||25))):Math.min(100,Math.max(10,Number(url.searchParams.get('page_size')||25)));
+              const requested=Math.max(1,Number(url.searchParams.get('page')||1));
+              const grouped=grouping?await groupedPage(session,context,columns,pageCandidates,grouping,requested,size):null;
+              const total=grouped?.total??pageCandidates.length;
               const pages=Math.max(1,Math.ceil(total/size));
-              const page=Math.max(1,Math.min(pages,Number(url.searchParams.get('page')||1)));
-              const pageSlice=pageCandidates.slice((page-1)*size,page*size);
+              const page=grouped?.page??Math.min(pages,requested);
+              const pageSlice=grouped?.rows??pageCandidates.slice((page-1)*size,page*size);
               let sliceFields:string[]|null=null;
               const fieldsRaw=url.searchParams.get('fields');
               if(fieldsRaw){
@@ -857,7 +890,7 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
                   groupCounts[k]=(groupCounts[k]||0)+1;
                 }
               }
-              return {rows:pageRows,total,page,page_size:size,pages,...(groupCounts?{group_counts:groupCounts}:{})};
+              return {...grouped,rows:pageRows,total,page,page_size:size,pages,...(groupCounts?{group_counts:groupCounts}:{})};
             }
             for(const row of matchedRows){
               for(const vc of remainingVirtuals){
@@ -915,6 +948,10 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
           const total=rows.length;
           if(url.searchParams.has('page')){
             const size=Math.max(1,Math.min(200,Number(url.searchParams.get('page_size')||25)));
+            if(grouping){
+              const grouped=await groupedPage(session,context,columns,rows,grouping,Math.max(1,Number(url.searchParams.get('page')||1)),size);
+              return {...grouped,page_size:size,pages:Math.max(1,Math.ceil(grouped.total/size))};
+            }
             const pages=Math.max(1,Math.ceil(total/size));
             const page=Math.max(1,Math.min(pages,Number(url.searchParams.get('page')||1)));
             return {rows:rows.slice((page-1)*size,page*size),total,page,page_size:size,pages};
@@ -1355,6 +1392,23 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
           const parentIdsParam=url.searchParams.get('related_parent_ids');
           const refScopeIdsParam=url.searchParams.get('ref_scope_ids');
           const onlyTablesParam=url.searchParams.get('only_tables');
+          const formFiltersParam=url.searchParams.get('form_ref_values');
+          const formFiltersOnly=url.searchParams.get('form_ref_only')==='1';
+          const formValues=new Map<string,(number|null)[]>();
+          if(formFiltersParam!==null){
+            try{
+              if(formFiltersParam.length>3000)throw new Error();
+              const input:unknown=JSON.parse(formFiltersParam);
+              if(!input||typeof input!=='object'||Array.isArray(input))throw new Error();
+              const entries=Object.entries(input);
+              if(entries.length>20)throw new Error();
+              for(const [key,values] of entries){
+                if(!IDENT.test(key)||!Array.isArray(values)||values.length<1||values.length>2||
+                   values.some(value=>value!==null&&(!Number.isSafeInteger(value)||value<1)))throw new Error();
+                formValues.set(key,[...new Set(values)]);
+              }
+            }catch{throw new AuthError('ข้อมูล Ref สำหรับสูตรในฟอร์มไม่ถูกต้อง',400);}
+          }
           let refScopeIds:Record<string,number>={};
           if(refScopeIdsParam){
             try{
@@ -1472,6 +1526,8 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
               if(col&&col!=='id')set.add(col);
             };
             const relatedTables=new Map<string,{refColumn?:string;columns:Set<string>}>();
+            const physicalRefs=new Set(ownerColumns.filter(c=>c.type==='ref'&&!c.is_virtual&&formValues.has(c.name)).map(c=>c.name));
+            const formReads=new Map<string,Set<string>>();
 
             const visitedExprs=new Set<string>();
             const queue:{source:string;cols:Column[];isOwner:boolean}[]=sources.map(s=>({source:s,cols:ownerColumns,isOwner:true}));
@@ -1509,6 +1565,17 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
               try{uRefs=unboundedTableReferences(trimmed);}catch{/* ignore */}
 
               const directSet=new Set(dRefs.map(r=>r.table));
+              let formRefs:string[]=[];
+              if(table&&physicalRefs.size&&isOwner){
+                try{formRefs=formRefSelects(trimmed,table,physicalRefs);}catch{/* Formula validation handles syntax errors. */}
+              }
+              const ownerRefs=table?tRefs.filter(ref=>ref.table===table):[];
+              for(const field of formRefs){
+                let fields=formReads.get(field);
+                if(!fields){fields=new Set();formReads.set(field,fields);}
+                for(const ref of ownerRefs)fields.add(ref.column);
+              }
+              const formScoped=formRefs.length>0&&dRefs.filter(ref=>ref.table===table).length===formRefs.length;
               const unboundedSet=new Set(uRefs.map(r=>r.table));
               const scopedTables=new Set<string>();
               if(isOwner&&table&&parentIds!==undefined){
@@ -1532,6 +1599,7 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
               }
 
               for(const ref of tRefs){
+                if(formScoped&&ref.table===table)continue;
                 if(scopedTables.has(ref.table)){
                   const entry=relatedTables.get(ref.table);
                   if(entry&&ref.column&&ref.column!=='id')entry.columns.add(ref.column);
@@ -1553,6 +1621,16 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
                 }
               }
             }
+
+            if(table){
+              for(const [field,fields] of formReads){
+                for(const value of formValues.get(field)??[]){
+                  const data=await reader.filteredTable!(table,[...fields],field,value);
+                  if(data)snapshot[formRefSnapshotKey(table,field,value)]=data;
+                }
+              }
+            }
+            if(formFiltersOnly)return snapshot;
 
             // Load related / parent-scoped SELECT tables with parentIds scope first
             for(const [relTbl,info] of relatedTables){

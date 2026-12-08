@@ -270,6 +270,24 @@ function parentRefTerms(node:Node):string[]{
 export function parentSelectReferences(source:string):{table:string;column:string;refColumns:string[];ownerTable?:string;sourceStart:number}[]{const out:{table:string;column:string;refColumns:string[];ownerTable?:string;sourceStart:number}[]=[];scopedVisit(parseExpression(source),(n,ownerTable)=>{if(n.kind==='call'&&n.name==='SELECT'&&n.args[0].kind==='table'){const refColumns=parentRefTerms(n.args[1]);if(refColumns.length)out.push({table:n.args[0].table,column:n.args[0].name,refColumns,ownerTable,sourceStart:n.args[0].start});}});return out;}
 export function unboundedTableReferences(source:string):{table:string;column:string}[]{const bounded=new Set(parentSelectReferences(source).filter(r=>!r.ownerTable).map(r=>r.sourceStart)),out:{table:string;column:string}[]=[];scopedVisit(parseExpression(source),n=>{if(n.kind==='table'&&!bounded.has(n.start))out.push({table:n.table,column:n.name});});return out;}
 export function directTableReferences(source:string):{table:string;column:string}[]{const out:{table:string;column:string}[]=[];scopedVisit(parseExpression(source),n=>{if(n.kind==='table')out.push({table:n.table,column:n.name});});return out;}
+/** A form can load same-table SELECT candidates by a physical Ref. */
+export function formRefSelects(source:string,table:string,refs:ReadonlySet<string>):string[]{
+  const node=parseExpression(source);
+  if(node.kind!=='call'||node.name!=='SELECT'||node.args[0].kind!=='table'||node.args[0].table!==table)return [];
+  let term=node.args[1];
+  while(term.kind==='call'&&term.name==='AND')term=term.args[0];
+  if(term.kind!=='binary'||!['=','=='].includes(term.op))return [];
+  for(const [candidate,draft] of [[term.left,term.right],[term.right,term.left]]){
+    if(candidate.kind==='column'&&draft.kind==='outer'&&candidate.name===draft.name&&refs.has(candidate.name))return [candidate.name];
+  }
+  return [];
+}
+export function formRefSnapshotPrefix(table:string,column:string):string{
+  return '__form_ref:'+JSON.stringify([table,column]).slice(0,-1)+',';
+}
+export function formRefSnapshotKey(table:string,column:string,value:Value):string{
+  return formRefSnapshotPrefix(table,column)+JSON.stringify(isBlank(value)?null:String(value))+']';
+}
 export function relatedReferences(source: string): {table: string; column: string; refColumn?: string; ownerTable?: string}[] {
   const result: {table: string; column: string; refColumn?: string; ownerTable?: string}[] = [];
   scopedVisit(parseExpression(source), (n, ownerTable) => {
@@ -506,19 +524,24 @@ export function evaluateExpression(source: string | Node, row: Record<string, Va
           const requested=[source.name,...scopedColumns([n.args[1]],source.table)],related=source.kind==='related'?relatedDataset(source,requested,scope):null;
           const parentSelected=source.kind==='table'?parentSelectedData(source,requested,n.args[1],scope):undefined;
           let filteredSelected:ExpressionTable|undefined;
-          if(source.kind==='table'&&!parentSelected&&options.getFilteredTable){
+          if(source.kind==='table'&&!parentSelected&&(options.getFilteredTable||options.tables)){
             let lead=n.args[1];
             while(lead.kind==='call'&&lead.name==='AND')lead=lead.args[0];
             if(lead.kind==='binary'&&['=','=='].includes(lead.op)){
               for(const [colNode,valNode] of [[lead.left,lead.right],[lead.right,lead.left]]){
                 if(colNode.kind!=='column'||colNode.name==='_THIS')continue;
                 if(valNode.kind==='outer'&&(options.resolve||Object.hasOwn(row,valNode.name))){
+                  if(!options.getFilteredTable&&(!options.tables||!Object.keys(options.tables).some(key=>key.startsWith(formRefSnapshotPrefix(source.table,colNode.name)))))break;
                   const fv=run(valNode,scope);
-                  if(!Array.isArray(fv))filteredSelected=options.getFilteredTable(source.table,requested,colNode.name,fv);
+                  if(!Array.isArray(fv)){
+                    const snapshot=options.tables?.[formRefSnapshotKey(source.table,colNode.name,fv)];
+                    filteredSelected=options.getFilteredTable?.(source.table,requested,colNode.name,fv)
+                      ??(snapshot&&requested.every(field=>snapshot.columns.includes(field))?snapshot:undefined);
+                  }
                   break;
                 }
                 if(valNode.kind==='literal'&&!Array.isArray(valNode.value)){
-                  filteredSelected=options.getFilteredTable(source.table,requested,colNode.name,valNode.value);
+                  filteredSelected=options.getFilteredTable?.(source.table,requested,colNode.name,valNode.value);
                   break;
                 }
               }
