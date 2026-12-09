@@ -566,6 +566,39 @@ function RuntimeTableContent({ dataRefreshReceipt,realtimeActive=true,mapScope, 
     }
     pendingFormReset.current=null;
     applyFormFieldChange(name,form,next,context);
+    const changedCol=meta.columns.find(c=>c.name===name);
+    const refId=value!=null&&value!==""?Number(value):NaN;
+    if(changedCol?.type==="ref"&&changedCol.ref_table&&Number.isSafeInteger(refId)&&refId>0&&tableAccess(access,changedCol.ref_table).read){
+      const existingTable=context.tables[changedCol.ref_table];
+      const hasRow=!!existingTable?.rows?.some((r:any)=>Number(r.id)===refId);
+      if(!hasRow){
+        const refTable=changedCol.ref_table;
+        void fetch(`/api/data/${encodeURIComponent(refTable)}?id=${refId}`,{headers:requestHeaders,cache:"no-store"})
+          .then(async r=>{const items=await r.json();return r.ok&&Array.isArray(items)?items.find((row:any)=>Number(row.id)===refId):null;})
+          .then(found=>{
+            if(!found)return;
+            const foundCols=Object.keys(found).filter(k=>!k.startsWith("__"));
+            setExpressionTables(old=>{
+              const src=old[refTable]||{columns:foundCols,key:"id",rows:[],labels:{}};
+              const mergedCols=[...new Set([...(src.columns||[]),...foundCols])];
+              const mergedRows=[...(src.rows||[]).filter((r:any)=>Number(r.id)!==refId),found];
+              const mergedLabels={...(src.labels||{}),[String(refId)]:String(found.__label??refId)};
+              const updated={...old,[refTable]:{...src,columns:mergedCols,rows:mergedRows,labels:mergedLabels}};
+              const freshContext={...expressionOptions,tables:withDraftExpressionRows(updated,draftExpressionScope)};
+              setForm(curr=>{
+                if(!curr||Number(curr[name])!==refId)return curr;
+                try{
+                  const now=new Date();
+                  const reset=applyFormEditResets(meta.columns,originalRow??form,form,curr,now,previewEmail,freshContext);
+                  return resetDependentRefChoices(meta.columns,reset.row,name,now,previewEmail,freshContext);
+                }catch{return curr;}
+              });
+              return updated;
+            });
+          })
+          .catch(()=>{});
+      }
+    }
   }
   const input = (c: Column) => {
     const id = onDraftSaved?`data-part-${table}-${c.name}`:`data-${c.name}`, value = form![c.name], error = state!.errors[c.name] || uniqueErrors[c.name] || (attempted ? state!.validation[c.name] : "");

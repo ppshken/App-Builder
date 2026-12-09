@@ -465,7 +465,7 @@ export function evaluateExpression(source: string | Node, row: Record<string, Va
         const data = options.getReferenceTable?options.getReferenceTable(table,n.name,Number(id)):dataset(table,[n.name],true);
         if (!data.columns.includes(n.name)) fail(`ไม่พบคอลัมน์ [${n.name}] ในตาราง ${table}`);
         if(options.metrics&&options.getEqualityRows)options.metrics.indexLookups++;
-        const target = options.getEqualityRows?.(data,"id",Number(id))?.find(r=>r.id===Number(id)) ?? data.rows.find(r => r.id === Number(id));
+        const target = options.getEqualityRows?.(data,"id",Number(id))?.find(r=>Number(r.id)===Number(id)) ?? data.rows.find(r => Number(r.id) === Number(id));
         if (!target) fail(`ไม่พบแถวที่ [${n.column}] อ้างอิง กรุณาเลือกข้อมูลใหม่`);
         result = target[n.name] ?? null;
       }
