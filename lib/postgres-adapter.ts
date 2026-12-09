@@ -7,6 +7,7 @@ import {postgresReleaseRevisionStamp} from './postgres-release-revisions';
 import {postgresIdentityState} from './postgres-identity';
 import {managedForeignKeyName} from './managed-foreign-key';
 import {releaseRevisionTriggers} from './release-data-revisions';
+import {invalidateCachesForPhysicalTables} from './server-cache';
 
 export type PostgresConnection = {host: string; port: number; database: string; user: string; password: string; ca?: string;poolMax?:number;queryTimeoutMs?:number};
 /** One instance per managed connection; never expose this configuration to clients. */
@@ -24,7 +25,11 @@ export class PostgresAdapter {
   async testConnection() { await this.pool.query('SELECT 1'); return {connected: true as const}; }
   async disconnect() { await this.pool.end(); }
   universal(schema = 'public'): UniversalDatabase {
-    const execute = async (query:DatabaseQuery, client?:PoolClient,state?:{hooks:boolean}) => {
+    const execute = async (query:DatabaseQuery, client?:PoolClient,state?:{hooks:boolean;touchedTables:Set<string>}) => {
+      const markTouched=(tableName:string)=>{
+        if(state)state.touchedTables.add(tableName);
+        else invalidateCachesForPhysicalTables([tableName]);
+      };
       if(query.kind==='managedCustomTriggers'){
         const table=postgresIdentifier(schema)+'.'+postgresIdentifier(query.table);
         const result=await (client??this.pool).query(`
@@ -62,6 +67,7 @@ export class PostgresAdapter {
           await client.query('ALTER TABLE '+table+' DROP COLUMN '+temporary);
           if(query.nextRef)await client.query('ALTER TABLE '+table+' ADD FOREIGN KEY ('+column+') REFERENCES '+qualified(query.nextRef)+' ("id")');
         }
+        markTouched('*');
         return {rows:[],affected:0};
       }
       if(query.kind==='dropApplicationConfig'){
@@ -73,6 +79,7 @@ export class PostgresAdapter {
           await client.query('DROP TABLE '+prefix+postgresIdentifier(table)+' RESTRICT');
           await client.query('DROP FUNCTION IF EXISTS '+prefix+postgresIdentifier(postgresAuditFunctionName(table))+'() RESTRICT');
         }
+        markTouched('*');
         return {rows:[],affected:0};
       }
       if(query.kind==='managedImportMode'){
@@ -91,6 +98,7 @@ export class PostgresAdapter {
           await client.query('ALTER TABLE '+postgresIdentifier(schema)+'.'+postgresIdentifier(table.table)+' ADD CONSTRAINT '+postgresIdentifier(constraint)+' FOREIGN KEY ('+key.columns.map(postgresIdentifier).join(',')+') REFERENCES '+postgresIdentifier(schema)+'.'+postgresIdentifier(key.table)+' ('+key.referencedColumns.map(postgresIdentifier).join(',')+') ON DELETE '+key.onDelete);
         }
         for(const index of query.indexes)await client.query(compileDatabaseQuery('postgresql',index,schema).text.replace('IF NOT EXISTS ',''));
+        markTouched('*');
         return {rows:[],affected:0};
       }
       if(query.kind==='assertEmptySchema'){
@@ -140,10 +148,14 @@ export class PostgresAdapter {
       const sql=compileDatabaseQuery('postgresql',query,schema);
       const result=await (client ?? this.pool).query(sql.text,sql.values);
       if(audit)await flushPostgresAudit(client!,schema);
+      if(mutation||['createTable','addColumn','dropColumn','dropTable'].includes(query.kind)){
+        const tbl='table' in query&&typeof query.table==='string'?query.table:'*';
+        if(!(tbl==='_sessions'&&query.kind==='update'))markTouched(tbl);
+      }
       return {rows:result.rows,affected:query.kind==='select'?0:result.rowCount??0};
     };
     const transaction=async<T>(operation:(session:DatabaseSession)=>Promise<T>,options?:{readSnapshot:true})=>{
-      const state={hooks:this.hookSchemas.has(schema)};
+      const state={hooks:this.hookSchemas.has(schema),touchedTables:new Set<string>()};
       const result=await this.transaction(async client=>{
       if(options?.readSnapshot)await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       let active=true;
@@ -166,6 +178,7 @@ export class PostgresAdapter {
       try {return await operation(session);} finally {active=false;}
       });
       if(state.hooks)this.hookSchemas.add(schema);
+      if(state.touchedTables.size>0)invalidateCachesForPhysicalTables(state.touchedTables);
       return result;
     };
     return {provider:'postgresql',execute:query=>query.kind==='dropApplicationConfig'||query.kind==='releaseWriteFence'||query.kind==='authAttemptLock'||query.kind==='lockManagedListSources'?Promise.reject(new Error('Write operation requires an explicit transaction')):['select','tableExists','listReferenceCheck'].includes(query.kind)?execute(query):transaction(session=>session.execute(query)),close:()=>this.disconnect(),transaction};

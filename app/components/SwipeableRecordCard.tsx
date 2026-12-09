@@ -5,6 +5,7 @@ import Icon from "./Icon";
 type Props = {
   className?: string;
   style?: CSSProperties;
+  enabled?: boolean;
   canEdit?: boolean;
   canDelete?: boolean;
   busy?: boolean;
@@ -16,6 +17,7 @@ type Props = {
 export default function SwipeableRecordCard({
   className = "",
   style,
+  enabled = true,
   canEdit = false,
   canDelete = false,
   busy = false,
@@ -23,7 +25,7 @@ export default function SwipeableRecordCard({
   onDelete,
   children,
 }: Props) {
-  const actionsCount = (canEdit ? 1 : 0) + (canDelete ? 1 : 0);
+  const actionsCount = enabled ? (canEdit ? 1 : 0) + (canDelete ? 1 : 0) : 0;
   const maxReveal = actionsCount * 72;
   const [offset, setOffset] = useState(0);
   const [swiping, setSwiping] = useState(false);
@@ -86,7 +88,7 @@ export default function SwipeableRecordCard({
 
   return (
     <div className={`swipe-card-shell ${offset < 0 ? "is-open" : ""}`}>
-      <div className="swipe-card-actions" aria-hidden={offset === 0}>
+      {offset < 0 && <div className="swipe-card-actions" aria-hidden={offset === 0}>
         {canEdit && (
           <button
             type="button"
@@ -117,7 +119,7 @@ export default function SwipeableRecordCard({
             <span>ลบ</span>
           </button>
         )}
-      </div>
+      </div>}
 
       <article
         className={`${className} swipe-card-surface ${swiping ? "is-swiping" : ""}`}

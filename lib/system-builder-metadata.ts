@@ -196,6 +196,11 @@ export async function createSystemTable(session:DatabaseSession,context:ManagedR
       part_valid_if:parseFormula(item.part_valid_if,'part_valid_if '+colName)||null,
       part_invalid_value_error:typeof item.part_invalid_value_error==='string'?item.part_invalid_value_error.trim()||null:null,
       max_length:normalizeMaxLength(colType,item.max_length),
+      input_mode:item.input_mode==='button'||item.input_mode==='dropdown'?item.input_mode:null,
+      button_limit:item.button_limit!=null&&Number.isInteger(Number(item.button_limit))&&Number(item.button_limit)>=1&&Number(item.button_limit)<=20?Number(item.button_limit):null,
+      ref_allow_add:item.ref_allow_add?1:0,
+      image_path:typeof item.image_path==='string'&&item.image_path.trim()?item.image_path.trim():null,
+      file_path:typeof item.file_path==='string'&&item.file_path.trim()?item.file_path.trim():null,
     };
     try{assertUniqueColumn(column);}catch(error){throw new AuthError((error as Error).message,400);}
     normalized.push(column);
@@ -230,6 +235,11 @@ export async function createSystemTable(session:DatabaseSession,context:ManagedR
         part_show_if:col.part_show_if??'',part_add_if:col.part_add_if??'',part_valid_if:col.part_valid_if??'',
         part_invalid_value_error:col.part_invalid_value_error??'',
         max_length:col.max_length??null,
+        input_mode:col.input_mode??null,
+        button_limit:col.button_limit??null,
+        ref_allow_add:col.ref_allow_add?1:0,
+        image_path:col.image_path??null,
+        file_path:col.file_path??null,
       },
     });
   }
@@ -370,6 +380,11 @@ export async function updateSystemTable(session:DatabaseSession,context:ManagedR
       part_valid_if:parseFormula(item.part_valid_if,'part_valid_if '+colName)||null,
       part_invalid_value_error:typeof item.part_invalid_value_error==='string'?item.part_invalid_value_error.trim()||null:null,
       max_length:normalizeMaxLength(colType,item.max_length),
+      input_mode:item.input_mode==='button'||item.input_mode==='dropdown'?item.input_mode:null,
+      button_limit:item.button_limit!=null&&Number.isInteger(Number(item.button_limit))&&Number(item.button_limit)>=1&&Number(item.button_limit)<=20?Number(item.button_limit):null,
+      ref_allow_add:item.ref_allow_add?1:0,
+      image_path:typeof item.image_path==='string'&&item.image_path.trim()?item.image_path.trim():null,
+      file_path:typeof item.file_path==='string'&&item.file_path.trim()?item.file_path.trim():null,
     };
     try{assertUniqueColumn(column);}catch(error){throw new AuthError((error as Error).message,400);}
 
@@ -401,6 +416,11 @@ export async function updateSystemTable(session:DatabaseSession,context:ManagedR
         part_show_if:column.part_show_if??'',part_add_if:column.part_add_if??'',part_valid_if:column.part_valid_if??'',
         part_invalid_value_error:column.part_invalid_value_error??'',
         max_length:column.max_length??null,
+        input_mode:column.input_mode??null,
+        button_limit:column.button_limit??null,
+        ref_allow_add:column.ref_allow_add?1:0,
+        image_path:column.image_path??null,
+        file_path:column.file_path??null,
       },
     });
     if(column.type==='ref'&&!column.is_virtual){
@@ -440,6 +460,11 @@ export async function updateSystemTable(session:DatabaseSession,context:ManagedR
       part_valid_if:input.part_valid_if!==undefined?parseFormula(input.part_valid_if,'part_valid_if '+colName):(found.part_valid_if??''),
       part_invalid_value_error:input.part_invalid_value_error!==undefined&&typeof input.part_invalid_value_error==='string'?input.part_invalid_value_error.trim():(found.part_invalid_value_error??''),
       max_length:input.max_length!==undefined?normalizeMaxLength(found.type,input.max_length):(found.max_length??null),
+      ...(input.input_mode!==undefined?{input_mode:input.input_mode==='button'||input.input_mode==='dropdown'?input.input_mode:null}:{}),
+      ...(input.button_limit!==undefined?{button_limit:input.button_limit!==null&&input.button_limit!==''&&Number.isInteger(Number(input.button_limit))&&Number(input.button_limit)>=1&&Number(input.button_limit)<=20?Number(input.button_limit):null}:{}),
+      ...(input.ref_allow_add!==undefined?{ref_allow_add:input.ref_allow_add?1:0}:{}),
+      ...(input.image_path!==undefined?{image_path:typeof input.image_path==='string'&&input.image_path.trim()?input.image_path.trim():null}:{}),
+      ...(input.file_path!==undefined?{file_path:typeof input.file_path==='string'&&input.file_path.trim()?input.file_path.trim():null}:{}),
       ...(input.list_limit!==undefined?{list_limit:[0,5,10,20].includes(Number(input.list_limit))?Number(input.list_limit):5}:{}),
       ...(input.gps_auto!==undefined?{gps_auto:input.gps_auto?1:0}:{}),
       ...(input.scan_enabled!==undefined?{scan_enabled:input.scan_enabled?1:0}:{}),
@@ -448,8 +473,8 @@ export async function updateSystemTable(session:DatabaseSession,context:ManagedR
       ...(typeof input.boolean_true_label==='string'?{boolean_true_label:input.boolean_true_label}:{}),
       ...(typeof input.boolean_false_label==='string'?{boolean_false_label:input.boolean_false_label}:{}),
       ...(input.reset_on_edit!==undefined?{reset_on_edit:input.reset_on_edit?1:0}:{}),
-      ...(Array.isArray(input.reset_columns)?{reset_columns:JSON.stringify(input.reset_columns)}:{}),
-      ...(input.auto_number!==undefined?{auto_number:input.auto_number?1:0}:{}),
+      ...(Array.isArray(input.reset_columns)?{reset_columns_json:JSON.stringify(input.reset_columns)}:{}),
+      ...(input.auto_number!==undefined?{auto_number_json:input.auto_number?JSON.stringify(input.auto_number):null}:{}),
     };
     const values=Object.fromEntries(Object.entries(rawValues).filter(([k])=>colTableFields.has(k)));
     if(input.is_key){

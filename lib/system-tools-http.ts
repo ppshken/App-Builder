@@ -22,7 +22,8 @@ import {attachmentHeaders} from './file-storage';
 import {protectedRequestIdentityOptions} from './request-identity';
 import {applicationEq as eq} from './system-application-access';
 import {exportSystemAppBackup,importSqliteAppBackup,inspectSystemAppBackup,isSqliteBackupBuffer,MAX_SYSTEM_APP_BACKUP_BYTES,openSystemAppBackup,restoreSystemAppBackup,systemAppBackupPlan} from './system-app-backup';
-import {applySystemColumnCopy,inspectSystemColumnCopy,planSystemColumnCopy} from './system-column-conversion';
+import {applySystemColumnCopy,applySystemColumnReplace,inspectSystemColumnCopy,inspectSystemColumnReplace,planSystemColumnCopy,type RefMatchMode} from './system-column-conversion';
+import {recordSystemUsage} from './system-usage-repository';
 import {systemExpressionReader} from './system-expression-reader';
 import {readSystemMedia} from './system-media-store';
 import {systemListCardLibrary,useSystemListCard} from './system-list-card-library';
@@ -123,7 +124,7 @@ async function loadTableRows(session:DatabaseSession,context:ManagedRuntimeConte
 
 export function createSystemToolsHttp(database:UniversalDatabase,backupConfig?:SystemPlatformBackupConfig){
   const identity=new SystemRequestIdentity(database);
-  const conversions=new Map<string,{scope:string;source:Column;target:Column;mode:ConversionReport['mode'];revision:string;expires:number}>();
+  const conversions=new Map<string,{scope:string;source:Column;target:Column;mode:ConversionReport['mode'];refMatch:RefMatchMode;revision:string;expires:number}>();
   const rawJobs=new Map<string,{id:string;table:string;userId:number;state:string;format:string;filename:string;mime:string;content:Buffer;processed:number;bytes:number;snapshotAt:number;elapsedMs:number;expires:number}>();
 
   async function resolveContext(request:Request,write:boolean){
@@ -541,7 +542,9 @@ export function createSystemToolsHttp(database:UniversalDatabase,backupConfig?:S
           if(body.confirmation!=='แปลง')throw new AuthError('กรุณาพิมพ์ แปลง เพื่อยืนยันเปลี่ยนข้อมูล',400);
           if(!pending)throw new AuthError('ผลตรวจการแปลงหมดอายุ กรุณาตรวจใหม่',409);
           const result=await database.transaction(async session=>withAuditActor(context.user,'/api/tables/'+table+'/convert',async()=>{
-            if(pending.mode==='copy')await session.execute({kind:'migrationLock'});
+            const isTextLongtext=['text','longtext'].includes(pending.source.type)&&['text','longtext'].includes(pending.target.type)
+              &&!pending.source.auto_number&&(pending.target.max_length??0)===(pending.source.max_length??0);
+            if(pending.mode==='copy'||!isTextLongtext)await session.execute({kind:'migrationLock'});
             await session.execute({kind:'lockManagedListSources',tables:['t_'+table]});
             await session.execute({kind:'select',table:'_columns',columns:['name'],
               filters:[eq('table_name',table),eq('name',pending.source.name)],limit:1,lock:'update'});
@@ -554,10 +557,8 @@ export function createSystemToolsHttp(database:UniversalDatabase,backupConfig?:S
               const rows=await applySystemColumnCopy(session,context,table,pending.source,pending.target);
               return {ok:true,column:pending.target,rows,mode:'copy'};
             }
-            await session.execute({kind:'update',table:'_columns',values:{type:pending.target.type},
-              filters:[eq('table_name',table),eq('name',pending.source.name)]});
-            const count=await session.execute({kind:'countRows',table:'t_'+table});
-            return {ok:true,column:pending.target,rows:Number(count.rows[0]?.count??0),mode:'replace',metadata_only:true};
+            const applied=await applySystemColumnReplace(session,context.application.id,table,pending.source,pending.target,pending.refMatch);
+            return {ok:true,column:pending.target,rows:applied.rows,mode:'replace',metadata_only:applied.metadata_only};
           }));
           conversions.delete(cacheId);
           return authJsonResponse(request,result,token);
@@ -572,9 +573,10 @@ export function createSystemToolsHttp(database:UniversalDatabase,backupConfig?:S
           const source=columns.find(column=>column.name===colName&&!column.is_virtual);
           if(!source)throw new AuthError('ไม่พบคอลัมน์',404);
           if(body.source_type&&body.source_type!==source.type)throw new AuthError('ชนิดคอลัมน์เปลี่ยนแล้ว กรุณาโหลดหน้าใหม่ก่อนตรวจ',409);
-          const mode=body.mode==='copy'?'copy':'replace';
+          const mode:'copy'|'replace'=body.mode==='copy'?'copy':'replace';
+          const refMatch:RefMatchMode=body.ref_match==='key'?'key':'id';
           let target:Column={...source,type:targetType as Column['type']};
-          let issue='การแปลงคอลัมน์เดิมรองรับ Text ↔ Longtext โดยคงค่าและความยาวสูงสุดเดิม หากต้องแปลงค่าให้เลือกคัดลอกไปคอลัมน์ใหม่';
+          let issue='';
           if(mode==='copy'){
             const plan=planSystemColumnCopy(columns,source,{...targetInput,type:target.type});
             target=plan.target;
@@ -586,22 +588,68 @@ export function createSystemToolsHttp(database:UniversalDatabase,backupConfig?:S
               report.warnings.push('คอลัมน์ใหม่จะคงค่าที่แปลงและเงื่อนไขแสดงหรือแก้ไขของต้นทาง ตั้งค่า Key, Label, ค่าเริ่มต้น และสูตรตรวจค่าในตัวแก้ไขคอลัมน์ได้');
               return {report,revision};
             }
+            const result=await session.execute({kind:'countRows',table:'t_'+table});
+            const total=Number(result.rows[0]?.count??0);
+            return {report:{allowed:false,total,converted:0,failed:1,samples:[],issues:[{table,message:issue}],warnings:[],source,target,mode},revision:''};
           }
-          const allowed=body.mode==='replace'&&['text','longtext'].includes(source.type)&&['text','longtext'].includes(target.type)
-            &&!source.auto_number&&(targetInput?.max_length??source.max_length??0)===(source.max_length??0);
-          const revision=allowed?await systemReleaseRevisionStamp(session,[table]):'';
           const result=await session.execute({kind:'countRows',table:'t_'+table});
           const total=Number(result.rows[0]?.count??0);
-          const report:ConversionReport={allowed,total,converted:allowed?total:0,failed:allowed?0:1,samples:[],
-            issues:allowed?[]:[{table,message:issue}],
+          const isTextLongtext=['text','longtext'].includes(source.type)&&['text','longtext'].includes(target.type)
+            &&!source.auto_number&&(targetInput?.max_length??source.max_length??0)===(source.max_length??0);
+          if(isTextLongtext){
+            const revision=await systemReleaseRevisionStamp(session,[table]);
+            return {report:{allowed:true,total,converted:total,failed:0,samples:[],issues:[],warnings:[],source,target,mode},revision};
+          }
+          if(targetType==='list'){
+            issue='ชนิด List ต้องสร้างเป็นคอลัมน์คำนวณ (Virtual) เท่านั้น';
+          }else if(targetType===source.type&&!['enum','enumlist','text','longtext'].includes(targetType)){
+            issue='ชนิดคอลัมน์ปลายทางเหมือนเดิมอยู่แล้ว';
+          }else if(source.auto_number&&total>0){
+            issue='คอลัมน์ที่ใช้เลขรันอัตโนมัติไม่สามารถแปลงชนิดทับเดิมเมื่อมีข้อมูลแล้ว';
+          }else{
+            const nextRefTable=['ref','enum','enumlist'].includes(targetType)&&typeof targetInput?.ref_table==='string'&&targetInput.ref_table.trim()
+              ?targetInput.ref_table.trim():null;
+            if(targetType==='ref'){
+              if(!nextRefTable||!IDENT.test(nextRefTable)){
+                issue='กรุณาเลือกตารางอ้างอิง (Ref) ปลายทาง';
+              }else{
+                const refExists=(await session.execute({kind:'select',table:'_tables',columns:['name'],filters:[eq('name',nextRefTable)],limit:1})).rows.length>0;
+                if(!refExists)issue='ไม่พบตารางอ้างอิงปลายทาง';
+              }
+            }
+            if(!issue){
+              const choices=typeof targetInput?.options==='string'
+                ?[...new Set(targetInput.options.split(',').map(s=>s.trim()).filter(Boolean))].join(',')
+                :(source.options??'');
+              if(targetType==='enumlist'&&!choices){
+                issue='กรุณาระบุตัวเลือกของ EnumList';
+              }else{
+                target={
+                  ...source,
+                  type:targetType as Column['type'],
+                  options:['enum','enumlist'].includes(targetType)?choices:targetType==='ref'?(refMatch==='key'?'key':''):['decimal','price','percent','rating'].includes(targetType)?(typeof targetInput?.options==='string'?targetInput.options:(source.options??'')):'',
+                  ref_table:nextRefTable,
+                  max_length:['text','longtext'].includes(targetType)?(typeof targetInput?.max_length==='number'?targetInput.max_length:(source.max_length??0)):0,
+                  auto_number:targetType==='text'?source.auto_number:null,
+                };
+                const revision=await systemReleaseRevisionStamp(session,[table]);
+                const report=await inspectSystemColumnReplace(session,context.application.id,table,source,target,refMatch);
+                if(await systemReleaseRevisionStamp(session,[table])!==revision)throw new AuthError('ข้อมูลเปลี่ยนระหว่างตรวจ กรุณาตรวจใหม่',409);
+                if(total===0)report.warnings.push('ตารางนี้ยังไม่มีข้อมูล ระบบจะเปลี่ยนชนิดคอลัมน์เดิมและโครงสร้างฐานข้อมูลโดยตรง');
+                return {report,revision};
+              }
+            }
+          }
+          const report:ConversionReport={allowed:false,total,converted:0,failed:1,samples:[],
+            issues:[{table,message:issue}],
             warnings:[],source,target,mode};
-          return {report,revision};
+          return {report,revision:''};
         });
         let previewToken='';
         if(report.allowed){
           if(conversions.size>=100)throw new AuthError('มีผลตรวจรอยืนยันหลายรายการ กรุณาปิดรายการเก่าหรือรอให้หมดอายุ',429);
           previewToken=randomUUID();
-          conversions.set(previewToken,{scope,source:report.source,target:report.target,mode:report.mode,revision,expires:Date.now()+15*60_000});
+          conversions.set(previewToken,{scope,source:report.source,target:report.target,mode:report.mode,refMatch:body.ref_match==='key'?'key':'id',revision,expires:Date.now()+15*60_000});
         }
         return authJsonResponse(request,{token:previewToken,report:{...report,metadata_only:report.allowed&&report.mode==='replace',transactional_copy:report.mode==='copy'}},token);
       }catch(error){return authFailure(error);}
@@ -1165,8 +1213,27 @@ export function createSystemToolsHttp(database:UniversalDatabase,backupConfig?:S
 
     async appActivity(request:Request){
       try{
-        const {token}=await resolveContext(request,true);
-        return authJsonResponse(request,{ok:true,recorded_at:Date.now()},token);
+        const {token,context}=await resolveContext(request,true);
+        const now=Date.now();
+        const last=(await database.execute({
+          kind:'select',
+          table:'_app_usage',
+          columns:['occurred_at'],
+          textColumns:['occurred_at'],
+          filters:[eq('app_id',context.application.id),eq('actor_id',context.user.id),eq('event','open_app')],
+          order:[{column:'occurred_at',descending:true}],
+          limit:1,
+        })).rows[0];
+        if(!last||Number(last.occurred_at)<now-60000){
+          await recordSystemUsage(database,{
+            appId:context.application.id,
+            actor:context.user,
+            event:'open_app',
+            target:'application',
+            status:200,
+          });
+        }
+        return authJsonResponse(request,{ok:true,recorded_at:now},token);
       }catch(error){return authFailure(error);}
     },
 

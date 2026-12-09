@@ -46,12 +46,67 @@ export default function ColumnEditor({ column: c, onChange, columns, tables, pre
       {c.type==="text"&&!c.is_virtual&&<AutoNumberSettings column={c} onChange={onChange} busy={busy} prefix={prefix}/>}
       {["text","longtext"].includes(c.type) && <div className="field"><label htmlFor={id("max-length")}>จำนวนตัวอักษรสูงสุด</label><input id={id("max-length")} type="number" min={0} max={1000000} step={1} disabled={busy} value={c.max_length || ""} placeholder="ไม่จำกัด" onChange={e=>onChange({max_length:e.target.value === "" ? 0 : Number(e.target.value)})}/><small className="hint">เว้นว่างหรือใส่ 0 เพื่อไม่จำกัด นับรวมช่องว่างและการขึ้นบรรทัดใหม่ ไม่ตัดข้อความเดิมอัตโนมัติ</small></div>}
       {["enum", "enumlist"].includes(c.type) && <div className="field"><label htmlFor={id("options")}>ตัวเลือก คั่นด้วย ,</label><input id={id("options")} disabled={busy} value={c.options || ""} placeholder="เช่น รอดำเนินการ,เสร็จแล้ว" onChange={e => onChange({ options: e.target.value })}/><small className="hint">{c.type === "enumlist" ? "เลือกได้หลายค่าในช่องเดียว หากอ้างอิงตารางหรือใช้สูตร Valid_If ดึงตัวเลือก สามารถเว้นช่องนี้ว่างได้" : "เลือกได้หนึ่งค่า · เว้นตัวเลือก ตารางอ้างอิง และ Valid_If ได้ หากไม่กำหนดรายการจะพิมพ์ค่าเองได้"}</small></div>}
-      {["enum","enumlist","ref"].includes(c.type)&&!c.is_virtual&&<><div className="field"><label htmlFor={id("input-mode")}>Input mode</label><SearchSelect id={id("input-mode")} disabled={busy} value={c.input_mode||"dropdown"} onChange={e=>onChange({input_mode:e.target.value as "button"|"dropdown"})}><option value="dropdown">Dropdown · รายการเลือก</option><option value="button">Button · ปุ่มตัวเลือก</option></SearchSelect></div>{c.input_mode==="button"&&<div className="field"><label htmlFor={id("button-limit")}>จำนวนปุ่มที่แสดง</label><SearchSelect id={id("button-limit")} disabled={busy} value={c.button_limit??5} onChange={e=>onChange({button_limit:Number(e.target.value)})}>{[1,2,3,4,5].map(n=><option key={n} value={n}>{n} รายการ</option>)}</SearchSelect><small className="hint">แสดงไม่เกิน 5 รายการ ตัวเลือกที่เหลือเปิดจากปุ่ม “เพิ่มเติม”</small></div>}</>}
+      {["ref","list","enum","enumlist"].includes(c.type) && (()=>{
+        const refTarget = c.ref_table ? tables.find(t => t.name === c.ref_table) : undefined;
+        const refKeyCol = refTarget?.columns?.find(col => col.is_key && !col.is_virtual);
+        const refMatchVal = c.type === "ref" && c.options === "key" && refKeyCol ? "key" : "id";
+        return <>
+          <div className="field"><label htmlFor={id("ref")}>ตารางอ้างอิง</label><SearchSelect id={id("ref")} disabled={(existing && c.type === "ref") || busy} value={c.ref_table || ""} onChange={e => onChange({ ref_table: e.target.value, ...(c.type === "ref" ? { options: "" } : {}) })}><option value="">{c.type === "ref" ? "เลือกตาราง" : "ไม่อ้างอิงตาราง"}</option>{tables.map(t => <option key={t.name} value={t.name}>{t.label}</option>)}</SearchSelect></div>
+          {c.type === "ref" && c.ref_table && (refKeyCol ? (
+            <div className="field">
+              <label htmlFor={id("ref-match")}>อ้างอิงข้อมูลด้วย</label>
+              <SearchSelect id={id("ref-match")} disabled={busy} value={refMatchVal} onChange={e => onChange({ options: e.target.value === "key" ? "key" : "" })}>
+                <option value="id">id ของแถวปลายทาง (ตั้งต้น)</option>
+                <option value="key">Key ของตารางปลายทาง · {refKeyCol.label} ({refKeyCol.name})</option>
+              </SearchSelect>
+              <small className="hint">ตารางปลายทางมีคอลัมน์ Key ตั้งค่าไว้ สามารถเลือกจับคู่ด้วย Key หรือใช้ id ของแถวปลายทางได้</small>
+            </div>
+          ) : (
+            <small className="hint" style={{ display: "block", marginTop: -4, marginBottom: 6 }}>ตารางปลายทางยังไม่ได้ตั้ง Key · อ้างอิงด้วย id ของแถวปลายทาง (ตั้งต้น)</small>
+          ))}
+        </>;
+      })()}
+      {["enum","enumlist","ref"].includes(c.type)&&!c.is_virtual&&<>
+        <div className="field">
+          <label>Input mode · รูปแบบการเลือก</label>
+          <div className="input-mode-picker" role="radiogroup" aria-label="รูปแบบการเลือก Input mode">
+            <button type="button" role="radio" aria-checked={(c.input_mode||"dropdown")==="dropdown"} className={"input-mode-card"+((c.input_mode||"dropdown")==="dropdown"?" is-active":"")} disabled={busy} onClick={()=>onChange({input_mode:"dropdown"})}>
+              <span className="input-mode-preview" aria-hidden="true">
+                <svg viewBox="0 0 88 44" width="88" height="44" fill="none">
+                  <rect x="4" y="6" width="80" height="14" rx="4" stroke="currentColor" strokeWidth="1.5" opacity="0.75"/>
+                  <rect x="10" y="11" width="38" height="4" rx="2" fill="currentColor" opacity="0.55"/>
+                  <path d="M72 11.5L75 14.5L78 11.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                  <rect x="4" y="23" width="80" height="16" rx="4" stroke="currentColor" strokeWidth="1.2" opacity="0.35"/>
+                  <rect x="10" y="27" width="32" height="3" rx="1.5" fill="currentColor" opacity="0.4"/>
+                  <rect x="10" y="33" width="46" height="3" rx="1.5" fill="currentColor" opacity="0.25"/>
+                </svg>
+              </span>
+              <strong>Dropdown</strong>
+              <small>รายการเลือกแบบดรอปดาวน์</small>
+            </button>
+            <button type="button" role="radio" aria-checked={c.input_mode==="button"} className={"input-mode-card"+(c.input_mode==="button"?" is-active":"")} disabled={busy} onClick={()=>onChange({input_mode:"button"})}>
+              <span className="input-mode-preview" aria-hidden="true">
+                <svg viewBox="0 0 88 44" width="88" height="44" fill="none">
+                  <rect x="4" y="13" width="24" height="18" rx="5" fill="currentColor" opacity="0.88"/>
+                  <rect x="10" y="20" width="12" height="4" rx="2" fill="var(--panel, #fff)"/>
+                  <rect x="32" y="13" width="24" height="18" rx="5" stroke="currentColor" strokeWidth="1.5" opacity="0.55"/>
+                  <rect x="38" y="20" width="12" height="4" rx="2" fill="currentColor" opacity="0.45"/>
+                  <rect x="60" y="13" width="24" height="18" rx="5" stroke="currentColor" strokeWidth="1.5" opacity="0.55"/>
+                  <rect x="66" y="20" width="12" height="4" rx="2" fill="currentColor" opacity="0.45"/>
+                </svg>
+              </span>
+              <strong>Button</strong>
+              <small>ปุ่มกดเลือกได้ทันที</small>
+            </button>
+          </div>
+        </div>
+        {c.input_mode==="button"&&<div className="field"><label htmlFor={id("button-limit")}>จำนวนปุ่มที่แสดง</label><SearchSelect id={id("button-limit")} disabled={busy} value={c.button_limit??5} onChange={e=>onChange({button_limit:Number(e.target.value)})}>{[1,2,3,4,5].map(n=><option key={n} value={n}>{n} รายการ</option>)}</SearchSelect><small className="hint">แสดงไม่เกิน 5 รายการ ตัวเลือกที่เหลือเปิดจากปุ่ม “เพิ่มเติม”</small></div>}
+      </>}
       {c.type==="latlong"&&!c.is_virtual&&<label className="toggle-setting"><span>ใช้ตำแหน่งปัจจุบัน (GPS)<small>เพิ่มข้อมูล: ดึงอัตโนมัติและไม่ให้พิมพ์พิกัดเอง · แก้ข้อมูล: เก็บตำแหน่งเดิม กดดึงใหม่ได้ · ต้องอนุญาตตำแหน่งในเบราว์เซอร์</small></span><input className="switch" type="checkbox" disabled={busy} checked={!!c.gps_auto} onChange={e=>onChange({gps_auto:e.target.checked,...(e.target.checked?{default_expr:"",reset_on_edit:false,reset_columns:[]}:{})})}/></label>}
       {c.type==="file"&&!c.is_virtual&&<div className="field"><label htmlFor={id("file-path")}>Path โฟลเดอร์ไฟล์</label><input id={id("file-path")} value={c.file_path||""} disabled={busy} maxLength={160} placeholder="reports/inspection" onChange={e=>onChange({file_path:e.target.value})}/><small className="hint">เก็บใน uploads ข้าง data.db เช่น reports/inspection · เว้นว่างเพื่อเก็บเฉพาะในฐานข้อมูล · มีผลกับไฟล์ใหม่ ทั้งอัปโหลดและ PDF จาก Automation</small></div>}{c.type==="image"&&!c.is_virtual&&<div className="field"><label htmlFor={id("image-path")}>Path โฟลเดอร์รูปภาพ</label><div className="formula-input"><FormulaEditor id={id("image-path")} columns={columns} tables={tables} compact rows={2} value={c.image_path||""} disabled={busy} maxLength={2000} placeholder={'products/photos หรือ [inspection_id]'} onChange={e=>onChange({image_path:e.target.value})}/><button type="button" className="formula-trigger" disabled={busy} aria-label="เขียนสูตรโฟลเดอร์รูปภาพ" onClick={()=>setImagePathAssistant(true)}>ƒ</button></div><small className="hint">ใส่ path คงที่ หรือสูตร เช่น [inspection_id] หรือ CONCATENATE("inspection/", [inspection_id]) · ใช้ค่าของแถวที่บันทึกแล้ว รวม Ref ของรายการลูก · เว้นว่างใช้ค่าตั้งต้นของแอป · ผลลัพธ์ต้องเป็นชื่ออังกฤษ ตัวเลข _ หรือ - คั่นด้วย / ห้ามใช้ .. · รูปเดิมไม่ย้ายโฟลเดอร์</small></div>}
       {["decimal","price","percent"].includes(c.type)&&<DecimalPlacesEditor id={id("decimal-places")} options={c.options} busy={busy} onChange={options=>onChange({options})}/>}
       {c.type==="yesno"&&<><div className="field"><label htmlFor={id("true-label")}>ชื่อแสดงผล True</label><input id={id("true-label")} disabled={busy} maxLength={100} placeholder="ใช่" value={booleanLabels(c,false).true} onChange={e=>onChange({options:JSON.stringify({...booleanLabels(c,false),true:e.target.value})})}/></div><div className="field"><label htmlFor={id("false-label")}>ชื่อแสดงผล False</label><input id={id("false-label")} disabled={busy} maxLength={100} placeholder="ไม่ใช่" value={booleanLabels(c,false).false} onChange={e=>onChange({options:JSON.stringify({...booleanLabels(c,false),false:e.target.value})})}/><small className="hint">เปลี่ยนเฉพาะชื่อที่แสดง ค่าที่จัดเก็บและสูตรยังเป็น True/False</small></div></>}
-      {["ref","list","enum","enumlist"].includes(c.type) && <div className="field"><label htmlFor={id("ref")}>ตารางอ้างอิง</label><SearchSelect id={id("ref")} disabled={(existing && c.type === "ref") || busy} value={c.ref_table || ""} onChange={e => onChange({ ref_table: e.target.value })}><option value="">{c.type === "ref" ? "เลือกตาราง" : "ไม่อ้างอิงตาราง"}</option>{tables.map(t => <option key={t.name} value={t.name}>{t.label}</option>)}</SearchSelect></div>}
+
       {!existing && <label className="toggle-setting"><span>ช่องคำนวณ<small>แสดงผลจากสูตร ไม่ต้องกรอกเอง</small></span><input className="switch" type="checkbox" disabled={busy} checked={!!c.is_virtual} onChange={e => onChange({ is_virtual: e.target.checked,auto_number:null,scan_enabled:e.target.checked?false:c.scan_enabled, reset_on_edit:false,reset_columns:[], gps_auto:false, is_unique: false, is_key: false, required: false, default_expr: "", virtual_expr: "", required_if: "" })} /></label>}
       {["ref","list","enum","enumlist"].includes(c.type) && <div className="field"><label htmlFor={id("list-limit")}>{c.type === "ref" ? "Related · จำนวนรายการต่อหน้า" : "จำนวนรายการต่อหน้า"}</label><SearchSelect id={id("list-limit")} value={c.list_limit ?? 5} disabled={busy} onChange={e=>onChange({list_limit:Number(e.target.value)})}>{[5,10,20,0].map(n=><option key={n} value={n}>{n ? n + " รายการ" : "ทั้งหมด"}</option>)}</SearchSelect><small className="hint">{c.type === "ref" ? "แสดงรายการที่อ้างถึงแถวในตารางต้นทาง ดึงเฉพาะหน้าที่เปิดดู" : "อ้างอิงด้วย Key ของตาราง (ใช้ id หากไม่ได้ตั้ง Key) ใช้ SELECT(ตาราง[คีย์], เงื่อนไข) เป็นสูตรคำนวณหรือค่าเริ่มต้นได้"}</small></div>}
     {c.type==="image"&&<p className="hint">รองรับรูปอัปโหลดและ URL รูปภาพจากสูตร เช่น [image_url] หรือ CONCATENATE("https://example.com/images/", [id], ".jpg") · ใช้ในสูตรคำนวณหรือค่าเริ่มต้น · URL ต้องเปิดเป็นรูปภาพได้โดยตรง</p>}

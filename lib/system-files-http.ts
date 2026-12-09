@@ -71,10 +71,14 @@ export function createSystemFilesHttp(database:UniversalDatabase){
         const {user}=await identity.resolve(token,options);
         if(!user)throw new AuthError('กรุณาเข้าสู่ระบบก่อนใช้งาน',401);
 
+        const etag=`"file-${id}"`;
+        if(request.headers.get('if-none-match')===etag){
+          return new Response(null,{status:304,headers:{'ETag':etag,'Cache-Control':'private, max-age=86400'}});
+        }
         const found=await readSystemMedia(database,'file',id);
         if(!found)throw new AuthError('ไม่พบไฟล์',404);
         const download=url.searchParams.get('download')==='1';
-        return new Response(new Uint8Array(found.data),{headers:attachmentHeaders(found.name,found.data,download)});
+        return new Response(new Uint8Array(found.data),{headers:{...attachmentHeaders(found.name,found.data,download),'ETag':etag,'Cache-Control':'private, max-age=86400'}});
       }catch(error){return authFailure(error);}
     },
   };

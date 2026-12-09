@@ -7,6 +7,7 @@ import { countUnreadInAppNotifications } from "@/lib/in-app-notifications";
 import { protectedRequestIdentityOptions } from "@/lib/request-identity";
 import { SystemRequestIdentity } from "@/lib/system-request-identity";
 import { getSystemRuntime } from "@/lib/system-runtime";
+import { hashCacheToken, serverCache } from "@/lib/server-cache";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +29,11 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const appParam = url.searchParams.get("app") || "";
     const asParam = url.searchParams.get("as") || "";
+    const badgeCacheKey = `${appParam || "default"}:${hashCacheToken(token)}:${asParam}`;
+    const cachedBadge = serverCache.badges.get(badgeCacheKey);
+    if (cachedBadge) {
+      return NextResponse.json(cachedBadge, { headers: { "Cache-Control": "no-store" } });
+    }
     const runtime = await getSystemRuntime();
     const headers = cloneHeaders(request);
 
@@ -139,8 +145,10 @@ export async function GET(request: Request) {
         ? (viewBell ?? 0) + inAppUnread
         : null;
 
+    const payload = { views: viewCounts, bell, in_app_unread: inAppUnread };
+    serverCache.badges.set(badgeCacheKey, payload, 30_000);
     return NextResponse.json(
-      { views: viewCounts, bell, in_app_unread: inAppUnread },
+      payload,
       { headers: { "Cache-Control": "no-store" } }
     );
   } catch (e) {

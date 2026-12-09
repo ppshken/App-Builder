@@ -9,6 +9,7 @@ import {importedColumn,type PhysicalColumn,type TableOverlay} from './shared-tab
 import {applicationEq as eq} from './system-application-access';
 import {systemMetadataRows} from './system-metadata-reader';
 import {rowVersion} from './row-version';
+import {serverCache} from './server-cache';
 import {SYSTEM_FOUNDATION_BASE_MIGRATIONS} from './system-metadata-schema';
 
 export type ManagedRuntimeContext={application:ApplicationScope;access:AppAccess;user:AuthUser};
@@ -32,6 +33,9 @@ export function hydrateSystemColumn(raw:Record<string,unknown>):Column{
 }
 
 export async function systemManagedTableColumns(session:DatabaseSession,appId:string,table:string){
+  const cacheKey=`${appId}:${table}`;
+  const cached=serverCache.schema.get(cacheKey) as {definition:Record<string,unknown>;columns:Column[]}|undefined;
+  if(cached)return {definition:cached.definition,columns:cached.columns.map(c=>({...c}))};
   const definition=(await session.execute({
     kind:'select',table:'_tables',columns:['source_kind','owner_app_id','create_if','create_error'],filters:[eq('name',table)],limit:1,
   })).rows[0];
@@ -66,13 +70,17 @@ export async function systemManagedTableColumns(session:DatabaseSession,appId:st
           const localNames=new Set(overlay.virtuals.map(v=>v.name));
           const ownerVirtuals=columns.filter(c=>c.is_virtual&&!localNames.has(c.name)).map(c=>({...c,source_virtual:true}));
           if(merged.length||ownerVirtuals.length||overlay.virtuals.length){
-            return {definition,columns:[...merged,...ownerVirtuals,...overlay.virtuals]};
+            const res={definition,columns:[...merged,...ownerVirtuals,...overlay.virtuals]};
+            serverCache.schema.set(cacheKey,res,undefined,[`tbl:${table}`]);
+            return {definition:res.definition,columns:res.columns.map(c=>({...c}))};
           }
         }
       }catch{/* ignore malformed overlay */}
     }
   }
-  return {definition,columns};
+  const res={definition,columns};
+  serverCache.schema.set(cacheKey,res,undefined,[`tbl:${table}`]);
+  return {definition:res.definition,columns:res.columns.map(c=>({...c}))};
 }
 
 export async function systemRowPredicate(session:DatabaseSession,rule:string,columns:Column[],user:AuthUser,access:AppAccess){

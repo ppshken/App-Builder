@@ -1,4 +1,4 @@
-﻿.column-dialog .dialog-body:has(> .column-editor-settings) {
+.column-dialog .dialog-body:has(> .column-editor-settings) {
   padding-block-start: 0;
   scrollbar-gutter: stable;
 }
@@ -52,4 +52,60 @@
 @media (max-width: 620px) {
   .column-editor-basics { grid-template-columns: minmax(0, 1fr); }
   .column-editor-settings > .column-editor-card { padding: 12px; }
+}
+
+.input-mode-picker {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 10px;
+}
+.input-mode-card {
+  width: 152px;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 10px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--ink);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+.input-mode-card:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--panel);
+}
+.input-mode-card.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.input-mode-preview {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--mute);
+}
+.input-mode-card.is-active .input-mode-preview {
+  color: var(--accent);
+}
+.input-mode-card strong {
+  font-size: 13px;
+  line-height: 1.2;
+}
+.input-mode-card small {
+  font-size: 11px;
+  color: var(--mute);
+  line-height: 1.3;
+}
+.input-mode-card.is-active small {
+  color: var(--accent);
+  opacity: 0.9;
 }

@@ -656,8 +656,31 @@ export function createSystemCentralHttp(database:UniversalDatabase){
 
     async appManagementDelete(request:Request){
       try{
-        const {token}=await requireOwner(request,true);
+        const {token,user}=await requireOwner(request,true);
         const body=await request.json() as Record<string,unknown>;
+        if(body.section==='usage'){
+          if(body.confirmation!=='ล้างประวัติ')throw new AuthError('กรุณาพิมพ์ ล้างประวัติ เพื่อยืนยัน',400);
+          const scope=String(body.scope||'all');
+          const appFilter=typeof body.app==='string'?body.app.trim():'';
+          const filters:DatabaseFilter[]=[];
+          if(appFilter)filters.push(eq('app_id',appFilter));
+          if(scope==='older_7d'){
+            filters.push({column:'occurred_at',operator:'lt',value:Date.now()-7*86400000});
+          }else if(scope==='older_30d'){
+            filters.push({column:'occurred_at',operator:'lt',value:Date.now()-30*86400000});
+          }else if(scope==='success_only'){
+            filters.push({column:'status',operator:'lt',value:400});
+          }else if(scope==='all'){
+            filters.push({column:'id',operator:'gt',value:0});
+          }else{
+            throw new AuthError('รูปแบบการล้างประวัติไม่ถูกต้อง',400);
+          }
+          const deleted=await database.transaction(async session=>withAuditActor(user,'/api/app-management#clear-usage',async()=>{
+            const res=await session.execute({kind:'delete',table:'_app_usage',filters});
+            return res.affected;
+          }));
+          return authJsonResponse(request,{ok:true,deleted},token);
+        }
         if(body.confirmation!=='ลบ')throw new AuthError('กรุณายืนยันการลบ',400);
         const kind=String(body.kind||'');
         const id=String(body.id||'');

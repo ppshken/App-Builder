@@ -18,6 +18,7 @@ import {deleteManagedTableRow} from './system-managed-delete';
 import {expressionEvalOptions,loadNormalizedRow,prepareManagedActionInsert,saveManagedTableChildren,updateManagedActionRow} from './system-managed-form';
 import {managedMutationRow,systemManagedTableColumns,systemRowPredicate,type ManagedRuntimeContext} from './system-managed-runtime';
 import {SystemRequestIdentity} from './system-request-identity';
+import {recordSystemUsage,usageErrorInfo} from './system-usage-repository';
 import {assertRowVersion,rowVersion} from './row-version';
 import {saveSystemImage} from './system-images-http';
 import {imageMime} from './images';
@@ -29,6 +30,7 @@ import {compileSliceToSqlFilters,type SliceSqlPlan} from './system-slice-sql';
 import {runFormSavedSystemAction} from './system-action-engine';
 import {formulaInputColumns,readMetrics} from './formula-performance';
 import {groupedMemoryPage,parseGrouping} from './grouped-view-page';
+import {serverCache} from './server-cache';
 
 function replaceTokens(value:unknown,mapping:Record<string,string>):unknown{
   if(typeof value==='string')return mapping[value]??value;
@@ -162,10 +164,19 @@ async function resolveRefLabelsForRows(
 
   for(const [refTable,idSet] of idsByTable){
     if(!idSet.size)continue;
+    const refReadRule=context.access.owner||context.access.builder?'':context.access.rowRules?.[refTable+':read'];
+    const refCacheKey=!refReadRule?`${context.application.id}:${refTable}`:'';
+    let cachedMap=refCacheKey?(serverCache.refLabels.get(refCacheKey) as Map<number,RefResolved>|undefined):undefined;
+    if(cachedMap){
+      const missingIds=[...idSet].filter(id=>!cachedMap!.has(id));
+      if(!missingIds.length){
+        byTable.set(refTable,cachedMap);
+        continue;
+      }
+    }
     const reader=systemExpressionReader(session,context);
     const {columns:refSchema}=await systemManagedTableColumns(session,context.application.id,refTable);
     const refPhysical=refSchema.filter(c=>!c.is_virtual);
-    const refReadRule=context.access.owner||context.access.builder?'':context.access.rowRules?.[refTable+':read'];
     const allowedRef=refReadRule?await systemRowPredicate(session,refReadRule,refPhysical,context.user,context.access):null;
     const labelCol=labelTextColumn(refSchema);
     const imageCol=refSchema.find(c=>c.type==='image'&&c.is_label)?.name??null;
@@ -195,7 +206,7 @@ async function resolveRefLabelsForRows(
     const selectCols=[...selectSet];
     const textCols=['id',...refPhysical.filter(c=>['ref','user'].includes(c.type)&&selectSet.has(c.name)).map(c=>c.name)];
 
-    const ids=[...idSet];
+    const ids=cachedMap?[...idSet].filter(id=>!cachedMap!.has(id)):[...idSet];
     const rawRefRows:Record<string,unknown>[]=[];
     for(let offset=0;offset<ids.length;offset+=500){
       const chunk=ids.slice(offset,offset+500);
@@ -212,7 +223,7 @@ async function resolveRefLabelsForRows(
 
     const refEvalOpts=needsVirtual?await expressionEvalOptions(session,context,refTable,refSchema):null;
     const decoEvalOpts=decoration?{userEmail:context.user.email,userId:context.user.id}:undefined;
-    const map=new Map<number,RefResolved>();
+    const map=cachedMap??new Map<number,RefResolved>();
 
     for(const raw of rawRefRows){
       if(allowedRef&&!allowedRef(raw))continue;
@@ -242,6 +253,9 @@ async function resolveRefLabelsForRows(
         const deco=decoration&&labelCol?dataStyleFor(labelCol,refRow,decoration,decoEvalOpts).appearance:undefined;
         map.set(refId,{label:lbl,...(img?{image:img}:{}),...(deco?{decoration:deco}:{})});
       }
+    }
+    if(refCacheKey&&!needsVirtual){
+      if(map.size<=5000)serverCache.refLabels.set(refCacheKey,map,undefined,[`tbl:${refTable}`]);
     }
     byTable.set(refTable,map);
   }
@@ -283,6 +297,18 @@ async function groupedPage<T extends Record<string,unknown>>(
   for(const row of groupRows)applyRefLabels(row,row,labels);
   const result=groupedMemoryPage(groupRows,grouping.levels,grouping.path,groupedColumns,page,size);
   return {...result,rows:result.rows.map(row=>byId.get(Number(row.id))!)};
+}
+
+const SIMPLE_DATE_EXPR=/^\s*DATE\s*\(\s*\[([a-zA-Z0-9_]+)\]\s*\)\s*$/i;
+function fastSimpleVirtual(vc:Column,row:Record<string,Value>):{hit:true;value:Value}|{hit:false}{
+  const m=SIMPLE_DATE_EXPR.exec(vc.virtual_expr||'');
+  if(m){
+    const raw=row[m[1]];
+    if(raw==null||raw==='')return {hit:true,value:''};
+    const dm=/^(\d{4}-\d{2}-\d{2})/.exec(String(raw).trim());
+    if(dm)return {hit:true,value:dm[1]};
+  }
+  return {hit:false};
 }
 
 function neededVirtualColumns(columns:Column[],requested?:Iterable<string>):Column[]{
@@ -547,6 +573,30 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
           const sortIsPhysical=sortCol==='id'||physical.some(c=>c.name===sortCol);
           const allFiltersPhysical=filters.every(f=>physical.some(c=>c.name===f.column));
 
+          const canCacheDataPage=url.searchParams.has('page')&&singleId===null&&!url.searchParams.has('refresh_source');
+          const dataPageCacheKey=canCacheDataPage
+            ? `${context.application.id}:${table}:${readRule?'u:'+context.user.id:'r:'+(context.access.applicationRole?.name||context.user.role)}:${url.search}`
+            : '';
+          if(dataPageCacheKey){
+            const hit=serverCache.dataPages.get(dataPageCacheKey);
+            if(hit!==undefined)return hit;
+          }
+          const storeDataPage=<T>(payload:T,sliceExprForTags=''):T=>{
+            if(!dataPageCacheKey)return payload;
+            const depTags=new Set<string>([`tbl:${table}`]);
+            for(const c of columns){
+              if(c.ref_table)depTags.add(`tbl:${c.ref_table}`);
+              if(c.is_virtual&&c.virtual_expr){
+                try{for(const t of tableReferences(c.virtual_expr))depTags.add(`tbl:${t}`);}catch{/* ignore */}
+              }
+            }
+            if(sliceExprForTags){
+              try{for(const t of tableReferences(sliceExprForTags))depTags.add(`tbl:${t}`);}catch{/* ignore */}
+            }
+            serverCache.dataPages.set(dataPageCacheKey,payload,120_000,[...depTags]);
+            return payload;
+          };
+
           let sliceFilterExpr='';
           let sliceSqlPlan:SliceSqlPlan|null=null;
           if(sliceName&&singleId===null){
@@ -693,7 +743,7 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
               if(!groupCountCol.is_virtual){
                 const isNum=['number','decimal','price','percent','rating','yesno','ref','user'].includes(groupCountCol.type);
                 const isList=['list','enumlist'].includes(groupCountCol.type);
-                for(const [k,v] of seenGroupKeys.entries()){
+                await Promise.all([...seenGroupKeys.entries()].map(async([k,v])=>{
                   const gFilter:DatabaseFilter=k==='empty'
                     ? {column:groupCountCol.name,operator:'isEmpty',value:isList?'list':isNum?'numeric':'text'}
                     : {column:groupCountCol.name,operator:'eq',value:typeof v==='boolean'?(v?1:0):Array.isArray(v)?JSON.stringify(v):(v as string|number)};
@@ -702,13 +752,13 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
                     filters:[...sqlFilters,gFilter],
                     ...(searchAnyOf?{anyOf:searchAnyOf}:{}),
                   })).rows[0]?.count??0);
-                  groupCounts[k]=cnt;
-                }
+                  groupCounts![k]=cnt;
+                }));
               }else if(groupCountCol.virtual_expr?.trim()){
                 const dateMatch=/^\s*DATE\s*\(\s*\[([a-zA-Z0-9_]+)\]\s*\)\s*$/i.exec(groupCountCol.virtual_expr);
                 const dateSrcCol=dateMatch?physical.find(c=>c.name===dateMatch[1]):undefined;
                 if(dateSrcCol){
-                  for(const [k,v] of seenGroupKeys.entries()){
+                  await Promise.all([...seenGroupKeys.entries()].map(async([k,v])=>{
                     const gFilter:DatabaseFilter=k==='empty'
                       ? {column:dateSrcCol.name,operator:'isEmpty',value:'text'}
                       : {column:dateSrcCol.name,operator:'asciiContains',value:String(v).slice(0,10)};
@@ -717,8 +767,8 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
                       filters:[...sqlFilters,gFilter],
                       ...(searchAnyOf?{anyOf:searchAnyOf}:{}),
                     })).rows[0]?.count??0);
-                    groupCounts[k]=cnt;
-                  }
+                    groupCounts![k]=cnt;
+                  }));
                 }else{
                   // General virtual group column: evaluate only referenced columns across matching rows (up to 20k)
                   let vRefs:string[]=[];
@@ -759,7 +809,7 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
                 }
               }
             }
-            return {rows:pageRows,total,page,page_size:size,pages,...(groupCounts?{group_counts:groupCounts}:{})};
+            return storeDataPage({rows:pageRows,total,page,page_size:size,pages,...(groupCounts?{group_counts:groupCounts}:{})},sliceFilterExpr);
           }
 
           let rows:Record<string,unknown>[];
@@ -785,58 +835,97 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
               rows=[enriched];
             }else rows=[];
           }else if(grouping||sliceName&&sliceFilterExpr){
-            // Virtual/complex Slice fallback: scan all rows (up to 10k), compute ONLY the virtual
-            // columns referenced by sliceFilterExpr, filter, and enrich only the matched rows!
+            // Optimized grouping / complex Slice scan:
+            // 1. Push physical filters + SQL-compiled Slice filters into SQL WHERE
+            // 2. Project only needed physical columns during scan when paginating (hydrate full 25 rows after paging)
+            // 3. Fast sync DATE([col]) virtual eval + skip redundant JS slice eval when pushed to SQL
+            // 4. Support fast pagination even with search `q` so heavy remainingVirtuals only run on 25 page rows
+            const needsJsSliceFilter=!!sliceFilterExpr&&!(grouping&&sliceSqlPlan?.mode==='filters');
+            let filterRefs:string[]=[];
+            if(needsJsSliceFilter){try{filterRefs=references(sliceFilterExpr);}catch{/* ignore */}}
+            const groupFields=grouping?.levels.map(level=>level.column)??[];
+            const groupCountColParam=url.searchParams.get('group_count_col')||'';
+            const filterVirtuals=neededVirtualColumns(columns,[
+              ...filterRefs,...(grouping?[...groupFields,sortCol,...filters.map(filter=>filter.column)]:[]),
+              ...(groupCountColParam?[groupCountColParam]:[]),
+            ]);
+            const remainingVirtuals=columns.filter(c=>c.is_virtual&&c.virtual_expr?.trim()&&!filterVirtuals.some(f=>f.name===c.name));
+            const remainingSet=new Set(remainingVirtuals.map(c=>c.name));
+            const canPageBeforeRemaining=url.searchParams.has('page')
+              &&(!q||!!grouping)
+              &&!filters.some(f=>remainingSet.has(f.column))
+              &&!remainingSet.has(sortCol);
+            const useProjection=!!grouping&&canPageBeforeRemaining&&!q&&!readRule;
+            const scanPhysNames=new Set<string>();
+            if(useProjection){
+              for(const name of [...groupFields,sortCol,...filters.map(f=>f.column),...filterRefs,...(groupCountColParam?[groupCountColParam]:[])]){
+                if(physical.some(c=>c.name===name))scanPhysNames.add(name);
+              }
+              for(const vc of filterVirtuals){
+                try{for(const dep of references(vc.virtual_expr||'')){if(physical.some(c=>c.name===dep))scanPhysNames.add(dep);}}catch{/* ignore */}
+              }
+            }
+            const scanPhysical=useProjection?physical.filter(c=>scanPhysNames.has(c.name)):physical;
+            const groupedSqlFilters:DatabaseFilter[]=[...(grouping&&sliceSqlPlan?.mode==='filters'?sliceSqlPlan.filters:[])];
+            const residualFilters:typeof filters=[];
+            for(const f of filters){
+              const col=physical.find(c=>c.name===f.column);
+              if(col){
+                const isNum=['number','decimal','price','percent','rating','yesno','ref','user'].includes(col.type);
+                const isList=['list','enumlist'].includes(col.type);
+                if(f.op==='empty')groupedSqlFilters.push({column:col.name,operator:'isEmpty',value:isList?'list':isNum?'numeric':'text'});
+                else if(f.op==='not_empty')groupedSqlFilters.push({column:col.name,operator:'isNotEmpty',value:isList?'list':isNum?'numeric':'text'});
+                else if(f.op==='contains')groupedSqlFilters.push({column:col.name,operator:'asciiContains',value:String(f.value??'')});
+                else{
+                  const rawVal=isList?String(f.value??''):normalizeValue(col,f.value);
+                  const dbVal=Array.isArray(rawVal)?JSON.stringify(rawVal):rawVal;
+                  const op=f.op==='ne'?'neOrNull':f.op==='gte'?'gte':f.op==='lte'?'lte':'eq';
+                  groupedSqlFilters.push({column:col.name,operator:op,value:dbVal});
+                }
+              }else residualFilters.push(f);
+            }
             const rawAll:Record<string,unknown>[]=[];
             let afterId=0;
-            const groupedSqlFilters=grouping&&sliceSqlPlan?.mode==='filters'?sliceSqlPlan.filters:[];
+            const batchSize=1000;
             for(;!grouping||sliceSqlPlan?.mode!=='none';){
               const batch=(await session.execute({
                 kind:'select',table:'t_'+table,
-                columns:['id',...physical.map(c=>c.name)],
-                textColumns:['id',...physical.filter(c=>['ref','user'].includes(c.type)).map(c=>c.name)],
+                columns:['id',...scanPhysical.map(c=>c.name)],
+                textColumns:['id',...scanPhysical.filter(c=>['ref','user'].includes(c.type)).map(c=>c.name)],
                 filters:[...groupedSqlFilters,...(afterId>0?[{column:'id',operator:'gt' as const,value:afterId}]:[])],
                 order:[{column:'id'}],
-                limit:1000,
+                limit:batchSize,
               })).rows;
               if(!batch.length)break;
               rawAll.push(...batch);
               afterId=Number(batch[batch.length-1].id);
               if(grouping&&rawAll.length>100000)throw new AuthError('ข้อมูลที่ใช้จัดกลุ่มเกิน 100,000 แถว กรุณาจำกัดข้อมูลด้วย Slice',422);
-              if(batch.length<1000||!grouping&&rawAll.length>=10000)break;
+              if(batch.length<batchSize||!grouping&&rawAll.length>=10000)break;
             }
             const allowedFn=readRule?await systemRowPredicate(session,readRule,physical,context.user,context.access):null;
             const visibleRaw=allowedFn?rawAll.filter(allowedFn):rawAll;
-            let filterRefs:string[]=[];
-            try{filterRefs=references(sliceFilterExpr);}catch{/* ignore */}
-            const groupFields=grouping?.levels.map(level=>level.column)??[];
-            const filterVirtuals=neededVirtualColumns(columns,[
-              ...filterRefs,...(grouping?[...groupFields,sortCol,...filters.map(filter=>filter.column)]:[]),
-            ]);
             const matchedRows:Record<string,Value>[]=[];
             for(const raw of visibleRaw){
-              const row:Record<string,Value>={
-                id:Number(raw.id),
-                ...Object.fromEntries(physical.map(c=>[c.name,normalizeValue(c,raw[c.name])])),
-              };
+              const row:Record<string,Value>={id:Number(raw.id)};
+              for(const c of scanPhysical)row[c.name]=normalizeValue(c,raw[c.name]);
               for(const vc of filterVirtuals){
+                const fast=fastSimpleVirtual(vc,row);
+                if(fast.hit){row[vc.name]=fast.value;continue;}
                 try{row[vc.name]=normalizeValue(vc,await evaluateAsyncExpression(vc.virtual_expr!,row,reader,evalOpts));}
                 catch{row[vc.name]=null;}
               }
-              if(!sliceFilterExpr||asBoolean(await evaluateAsyncExpression(sliceFilterExpr,row,reader,evalOpts))){
+              if(!needsJsSliceFilter||asBoolean(await evaluateAsyncExpression(sliceFilterExpr,row,reader,evalOpts))){
                 matchedRows.push(row);
               }
             }
-            const remainingVirtuals=columns.filter(c=>c.is_virtual&&c.virtual_expr?.trim()&&!filterVirtuals.some(f=>f.name===c.name));
-            const remainingSet=new Set(remainingVirtuals.map(c=>c.name));
             const selfLabelCol=labelTextColumn(columns);
             const selfImageCol=columns.find(c=>c.type==='image'&&c.is_label)?.name??null;
-            const canPageBeforeRemaining=url.searchParams.has('page')
-              &&!q
-              &&!filters.some(f=>remainingSet.has(f.column))
-              &&!remainingSet.has(sortCol);
             if(canPageBeforeRemaining){
-              let pageCandidates=filters.length?matchedRows.filter(row=>matchesFilters(row,filters,columns)):matchedRows;
+              let pageCandidates=residualFilters.length?matchedRows.filter(row=>matchesFilters(row,residualFilters,columns)):matchedRows;
+              if(q){
+                const needle=q.toLowerCase();
+                pageCandidates=pageCandidates.filter(row=>Object.values(row).some(v=>v!=null&&String(v).toLowerCase().includes(needle)));
+              }
               pageCandidates.sort((a,b)=>{
                 const av=a[sortCol],bv=b[sortCol];
                 if(av==null&&bv==null)return 0;
@@ -851,7 +940,26 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
               const total=grouped?.total??pageCandidates.length;
               const pages=Math.max(1,Math.ceil(total/size));
               const page=grouped?.page??Math.min(pages,requested);
-              const pageSlice=grouped?.rows??pageCandidates.slice((page-1)*size,page*size);
+              let pageSlice=grouped?.rows??pageCandidates.slice((page-1)*size,page*size);
+              if(useProjection&&pageSlice.length){
+                const pageIds=pageSlice.map(r=>Number(r.id)).filter(n=>Number.isSafeInteger(n)&&n>0);
+                const fullRows=(await session.execute({
+                  kind:'select',table:'t_'+table,
+                  columns:['id',...physical.map(c=>c.name)],
+                  textColumns:['id',...physical.filter(c=>['ref','user'].includes(c.type)).map(c=>c.name)],
+                  filters:[{column:'id',operator:'in',values:pageIds}],
+                  limit:pageIds.length,
+                })).rows;
+                const fullById=new Map(fullRows.map(r=>[Number(r.id),r]));
+                pageSlice=pageSlice.map(row=>{
+                  const fullRaw=fullById.get(Number(row.id));
+                  if(!fullRaw)return row;
+                  const hydrated:Record<string,Value>={id:Number(row.id)};
+                  for(const c of physical)hydrated[c.name]=normalizeValue(c,fullRaw[c.name]);
+                  for(const vc of filterVirtuals)hydrated[vc.name]=row[vc.name];
+                  return hydrated;
+                });
+              }
               let sliceFields:string[]|null=null;
               const fieldsRaw=url.searchParams.get('fields');
               if(fieldsRaw){
@@ -862,6 +970,8 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
                 : remainingVirtuals;
               for(const row of pageSlice){
                 for(const vc of targetVirtuals){
+                  const fast=fastSimpleVirtual(vc,row);
+                  if(fast.hit){row[vc.name]=fast.value;continue;}
                   try{row[vc.name]=normalizeValue(vc,await evaluateAsyncExpression(vc.virtual_expr!,row,reader,evalOpts));}
                   catch{row[vc.name]=null;}
                 }
@@ -880,7 +990,6 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
                 applyRefLabels(enriched,row,refLabels);
                 return enriched;
               });
-              const groupCountColParam=url.searchParams.get('group_count_col')||'';
               let groupCounts:Record<string,number>|undefined;
               if(groupCountColParam&&columns.some(c=>c.name===groupCountColParam)){
                 groupCounts={};
@@ -890,7 +999,7 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
                   groupCounts[k]=(groupCounts[k]||0)+1;
                 }
               }
-              return {...grouped,rows:pageRows,total,page,page_size:size,pages,...(groupCounts?{group_counts:groupCounts}:{})};
+              return storeDataPage({...grouped,rows:pageRows,total,page,page_size:size,pages,...(groupCounts?{group_counts:groupCounts}:{})},sliceFilterExpr);
             }
             for(const row of matchedRows){
               for(const vc of remainingVirtuals){
@@ -963,13 +1072,17 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
     },
 
     async postData(request:Request,table:string){
+      const started=performance.now();
+      let actor:{id:number;name:string}|undefined,appId:string|null=null,reqPayload:unknown;
       try{
         if(!IDENT.test(table))throw new AuthError('ชื่อตารางไม่ถูกต้อง',400);
         const {token,url,context}=await resolveContext(request,true);
+        actor=context.user;appId=context.application.id;
         if(!tableAccess(context.access,table).create)throw new AuthError('ไม่มีสิทธิ์เพิ่มข้อมูลในตารางนี้',403);
         const formView=url.searchParams.get('form_view');
         const created=await database.transaction(async session=>withAuditActor(context.user,'/api/data/'+table,async()=>{
           const {body,image_urls}=await readDataBody(request,session,context.application.id,context.user.id,table);
+          reqPayload=body;
           const {__children:children,...fields}=body;
           const {columns,values}=await prepareManagedActionInsert(session,context,table,fields);
           const inserted=await session.execute({kind:'insert',table:'t_'+table,values,returning:['id']});
@@ -980,18 +1093,26 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
           const action=formView?await runFormSavedSystemAction(session,context,table,id,formView):undefined;
           return {id,row:fullRow,...(Object.keys(image_urls).length?{image_urls}:{}),...(action?{action}:{})};
         }));
+        void recordSystemUsage(database,{appId,actor,event:'create',target:table,status:201,request:reqPayload,durationMs:performance.now()-started});
         return authJsonResponse(request,created,token,201);
-      }catch(error){return authFailure(error);}
+      }catch(error){
+        if(actor){const info=usageErrorInfo(error);void recordSystemUsage(database,{appId,actor,event:'create',target:table,status:info.status,errorDetail:info.detail,request:reqPayload,durationMs:performance.now()-started});}
+        return authFailure(error);
+      }
     },
 
     async putData(request:Request,table:string){
+      const started=performance.now();
+      let actor:{id:number;name:string}|undefined,appId:string|null=null,reqPayload:unknown;
       try{
         if(!IDENT.test(table))throw new AuthError('ชื่อตารางไม่ถูกต้อง',400);
         const {token,url,context}=await resolveContext(request,true);
+        actor=context.user;appId=context.application.id;
         if(!tableAccess(context.access,table).update)throw new AuthError('ไม่มีสิทธิ์แก้ไขข้อมูลในตารางนี้',403);
         const formView=url.searchParams.get('form_view');
         const updated=await database.transaction(async session=>withAuditActor(context.user,'/api/data/'+table,async()=>{
           const {body:parsed,image_urls}=await readDataBody(request,session,context.application.id,context.user.id,table);
+          reqPayload=parsed;
           const {id:bodyId,__version:version,__children:rawChildren,...updates}=parsed;
           const rawId=url.searchParams.get('id')??bodyId;
           const id=Number(rawId);
@@ -1011,16 +1132,24 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
           const action=formView?await runFormSavedSystemAction(session,context,table,id,formView):undefined;
           return {ok:true,id,row,...(Object.keys(image_urls).length?{image_urls}:{}),...(action?{action}:{})};
         }));
+        void recordSystemUsage(database,{appId,actor,event:'update',target:table,status:200,request:reqPayload,durationMs:performance.now()-started});
         return authJsonResponse(request,updated,token);
-      }catch(error){return authFailure(error);}
+      }catch(error){
+        if(actor){const info=usageErrorInfo(error);void recordSystemUsage(database,{appId,actor,event:'update',target:table,status:info.status,errorDetail:info.detail,request:reqPayload,durationMs:performance.now()-started});}
+        return authFailure(error);
+      }
     },
 
     async patchData(request:Request,table:string){
+      const started=performance.now();
+      let actor:{id:number;name:string}|undefined,appId:string|null=null,reqPayload:unknown;
       try{
         if(!IDENT.test(table))throw new AuthError('ชื่อตารางไม่ถูกต้อง',400);
         const {token,context}=await resolveContext(request,true);
+        actor=context.user;appId=context.application.id;
         if(!tableAccess(context.access,table).update)throw new AuthError('ไม่มีสิทธิ์แก้ไขข้อมูลในตารางนี้',403);
         const body=await request.json().catch(()=>{throw new AuthError('ข้อมูลคำขอไม่ถูกต้อง',400);});
+        reqPayload=body;
         if(!body||typeof body!=='object'||Array.isArray(body))throw new AuthError('ข้อมูลคำขอไม่ถูกต้อง',400);
         const rawIds=(body as Record<string,unknown>).ids;
         const rawUpdates=(body as Record<string,unknown>).updates;
@@ -1055,26 +1184,39 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
             results.push({id,ok:false,error:msg});
           }
         }
+        const firstErr=results.find(r=>!r.ok)?.error;
+        void recordSystemUsage(database,{appId,actor,event:'update',target:`${table} (${success}/${ids.length})`,status:failed>0&&success===0?400:200,errorDetail:firstErr,request:{ids_count:ids.length,updates},durationMs:performance.now()-started});
         return authJsonResponse(request,{ok:true,total:ids.length,success,failed,results},token);
-      }catch(error){return authFailure(error);}
+      }catch(error){
+        if(actor){const info=usageErrorInfo(error);void recordSystemUsage(database,{appId,actor,event:'update',target:table,status:info.status,errorDetail:info.detail,request:reqPayload,durationMs:performance.now()-started});}
+        return authFailure(error);
+      }
     },
 
     async deleteData(request:Request,table:string){
+      const started=performance.now();
+      let actor:{id:number;name:string}|undefined,appId:string|null=null,targetId='';
       try{
         if(!IDENT.test(table))throw new AuthError('ชื่อตารางไม่ถูกต้อง',400);
         const {token,url,context}=await resolveContext(request,true);
+        actor=context.user;appId=context.application.id;
         let rawId:unknown=url.searchParams.get('id');
         if(rawId===null){
           try{const b=await request.json() as Record<string,unknown>;rawId=b?.id;}catch{/* ignore */}
         }
         const id=Number(rawId);
         if(!Number.isSafeInteger(id)||id<1)throw new AuthError('กรุณาระบุรหัสแถว (id) ที่ต้องการลบ',400);
+        targetId=String(id);
 
         const deleted=await database.transaction(async session=>withAuditActor(context.user,'/api/data/'+table,async()=>{
           return deleteManagedTableRow(session,context,table,id,{execute:true});
         }));
+        void recordSystemUsage(database,{appId,actor,event:'delete',target:`${table}#${id}`,status:200,durationMs:performance.now()-started});
         return authJsonResponse(request,{ok:true,id,deleted},token);
-      }catch(error){return authFailure(error);}
+      }catch(error){
+        if(actor){const info=usageErrorInfo(error);void recordSystemUsage(database,{appId,actor,event:'delete',target:targetId?`${table}#${targetId}`:table,status:info.status,errorDetail:info.detail,durationMs:performance.now()-started});}
+        return authFailure(error);
+      }
     },
 
     async viewData(request:Request,table:string){

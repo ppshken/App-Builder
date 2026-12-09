@@ -98,12 +98,17 @@ export function createSystemImagesHttp(database:UniversalDatabase){
         const {user}=await identity.resolve(token,options);
         if(!user)throw new AuthError('กรุณาเข้าสู่ระบบก่อนใช้งาน',401);
 
+        const etag=`"img-${id}"`;
+        if(request.headers.get('if-none-match')===etag){
+          return new Response(null,{status:304,headers:{'ETag':etag,'Cache-Control':'private, max-age=31536000, immutable'}});
+        }
         const image=await readSystemMedia(database,'image',id);
         const mime=image&&imageMime(image.data);
         if(!image||!mime)throw new AuthError('ไม่พบรูปภาพ',404);
         return new Response(new Uint8Array(image.data),{
           headers:{
             'Content-Type':mime,
+            'ETag':etag,
             'X-Content-Type-Options':'nosniff',
             'Cache-Control':'private, max-age=31536000, immutable',
           },

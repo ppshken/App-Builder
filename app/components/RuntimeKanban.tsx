@@ -11,6 +11,7 @@ import { useAppSettings } from "./AppSettingsProvider";
 import AppLoading from "./AppLoading";
 import DecoratedValue from "./DecoratedValue";
 import Icon from "./Icon";
+import SearchSelect from "./SearchSelect";
 import useRealtimeRevision from "./useRealtimeRevision";
 import ViewNotice from "./ViewNotice";
 
@@ -56,14 +57,28 @@ export default function RuntimeKanban({
 
   const [meta, setMeta] = useState<TableMeta | null>(null);
   const [rows, setRows] = useState<Record<string, any>[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [pages, setPages] = useState(1);
+  const [refLanes, setRefLanes] = useState<{ key: string; value: string; label: string }[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [dragRowId, setDragRowId] = useState<number | null>(null);
   const [dragOverLane, setDragOverLane] = useState<string>("");
   const [movingId, setMovingId] = useState<number | null>(null);
   const [localRev, setLocalRev] = useState(0);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch((dashboardSearch ?? search).trim());
+      setPage(1);
+    }, dashboardSearch !== undefined ? 0 : search ? 200 : 0);
+    return () => clearTimeout(t);
+  }, [search, dashboardSearch]);
 
   const d = useMemo(
     () => displaySettings(runtimeView?.display, settings.display_defaults.kanban),
@@ -84,7 +99,8 @@ export default function RuntimeKanban({
     const controller = new AbortController();
     const hdrs: Record<string, string> = { "x-nocode-app": application, "x-nocode-route-app": application };
 
-    const p = new URLSearchParams({ page: "1", page_size: "250" });
+    const p = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
+    if (debouncedSearch) p.set("q", debouncedSearch);
     if (runtimeView?.slice_name) p.set("slice", runtimeView.slice_name);
     if (runtimeView?.sort_column) {
       p.set("sort", runtimeView.sort_column);
@@ -118,13 +134,21 @@ export default function RuntimeKanban({
       }).then(async (r) => {
         const j = await safeJson(r);
         if (!r.ok) throw new Error(j.error || "โหลดข้อมูล Kanban ไม่สำเร็จ");
-        return Array.isArray(j.rows) ? j.rows : Array.isArray(j) ? j : [];
+        const list = Array.isArray(j.rows) ? j.rows : Array.isArray(j) ? j : [];
+        return {
+          rows: list,
+          total: typeof j.total === "number" ? j.total : list.length,
+          page: typeof j.page === "number" ? j.page : page,
+          pages: typeof j.pages === "number" ? j.pages : 1,
+        };
       }),
     ])
-      .then(([tblMeta, dataRows]) => {
+      .then(([tblMeta, dataRes]) => {
         if (!active) return;
         setMeta(tblMeta);
-        setRows(dataRows);
+        setRows(dataRes.rows);
+        setTotal(dataRes.total);
+        setPages(Math.max(1, dataRes.pages));
         setError("");
         setLoading(false);
         onReady?.();
@@ -140,13 +164,59 @@ export default function RuntimeKanban({
       active = false;
       controller.abort();
     };
-  }, [table, runtimeView?.slice_name, runtimeView?.sort_column, runtimeView?.sort_dir, previewEmail, application, dataRevision, realtimeRevision, localRev]);
+  }, [table, page, pageSize, debouncedSearch, runtimeView?.slice_name, runtimeView?.sort_column, runtimeView?.sort_dir, previewEmail, application, dataRevision, realtimeRevision, localRev]);
 
   const kanbanCol = useMemo(() => {
     if (!meta) return undefined;
     if (d.kanban_column) return meta.columns.find((c) => c.name === d.kanban_column);
     return meta.columns.find((c) => !c.is_virtual && c.type === "enum") || meta.columns.find((c) => !c.is_virtual);
   }, [meta, d.kanban_column]);
+
+  // Auto-load all possible status rows when the Kanban lane column is a Ref table
+  useEffect(() => {
+    if (!kanbanCol || kanbanCol.type !== "ref" || !kanbanCol.ref_table) {
+      setRefLanes([]);
+      return;
+    }
+    let active = true;
+    const controller = new AbortController();
+    const hdrs: Record<string, string> = { "x-nocode-app": application, "x-nocode-route-app": application };
+    const q = new URLSearchParams({ all: "1" });
+    if (previewEmail) q.set("as", previewEmail);
+    if (application && application !== "default") q.set("app", application);
+    fetch(`/api/data/${encodeURIComponent(kanbanCol.ref_table)}?${q.toString()}`, {
+      signal: controller.signal,
+      headers: hdrs,
+      cache: "no-store",
+    })
+      .then(async (r) => {
+        if (!r.ok) return [];
+        const j = await r.json();
+        return Array.isArray(j.rows) ? j.rows : Array.isArray(j) ? j : [];
+      })
+      .then((list: Record<string, any>[]) => {
+        if (!active) return;
+        setRefLanes(
+          list.slice(0, 50).map((r) => ({
+            key: String(r.id),
+            value: String(r.id),
+            label: String(r.__label || r.name || r.label || r.title || r.id),
+          })),
+        );
+      })
+      .catch(() => {
+        if (active) setRefLanes([]);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [kanbanCol?.name, kanbanCol?.type, kanbanCol?.ref_table, application, previewEmail]);
+
+  const imageCol = useMemo(() => {
+    if (!meta || !d.kanban_image) return undefined;
+    return meta.columns.find((c) => c.name === d.kanban_image);
+  }, [meta, d.kanban_image]);
 
   const titleCol = useMemo(() => {
     if (!meta) return undefined;
@@ -166,22 +236,16 @@ export default function RuntimeKanban({
 
   const extraCols = useMemo(() => {
     if (!meta) return [];
-    const skip = new Set([kanbanCol?.name, titleCol?.name, subtitleCol?.name].filter(Boolean));
+    const skip = new Set([kanbanCol?.name, titleCol?.name, subtitleCol?.name, imageCol?.name].filter(Boolean));
     const configured = runtimeView?.columns?.length
       ? runtimeView.columns.map((n) => meta.columns.find((c) => c.name === n)).filter((c): c is Column => !!c)
       : meta.columns;
-    return configured.filter((c) => !skip.has(c.name) && c.type !== "image").slice(0, 3);
-  }, [meta, runtimeView?.columns, kanbanCol, titleCol, subtitleCol]);
+    return configured.filter((c) => !skip.has(c.name) && c.type !== "image").slice(0, 4);
+  }, [meta, runtimeView?.columns, kanbanCol, titleCol, subtitleCol, imageCol]);
 
-  const term = (dashboardSearch ?? search).trim().toLocaleLowerCase();
-  const filteredRows = useMemo(() => {
-    if (!term) return rows;
-    return rows.filter((row) =>
-      Object.entries(row).some(([k, v]) => !k.startsWith("__") && v != null && String(v).toLocaleLowerCase().includes(term))
-    );
-  }, [rows, term]);
+  const filteredRows = rows;
 
-  // Build ordered lanes
+  // Build ordered lanes (always seeding all statuses from manual config, Ref table, Enum options, or Yes/No)
   const lanes = useMemo(() => {
     const colName = kanbanCol?.name || "";
     const configuredLanes = (d.kanban_lanes || "")
@@ -195,11 +259,26 @@ export default function RuntimeKanban({
             .map((s) => s.trim())
             .filter(Boolean)
         : [];
-    const seedOrder = configuredLanes.length ? configuredLanes : enumLanes;
     const bucketMap = new Map<string, { key: string; value: string; label: string; rows: Record<string, any>[] }>();
 
-    for (const val of seedOrder) {
-      bucketMap.set(val, { key: val, value: val, label: val, rows: [] });
+    if (configuredLanes.length) {
+      for (const val of configuredLanes) {
+        const matchedRef = refLanes.find((rl) => rl.label === val || rl.key === val);
+        const key = matchedRef ? matchedRef.key : val;
+        const value = matchedRef ? matchedRef.value : val;
+        bucketMap.set(key, { key, value, label: val, rows: [] });
+      }
+    } else if (kanbanCol?.type === "ref" && refLanes.length) {
+      for (const rl of refLanes) {
+        bucketMap.set(rl.key, { key: rl.key, value: rl.value, label: rl.label, rows: [] });
+      }
+    } else if (enumLanes.length) {
+      for (const val of enumLanes) {
+        bucketMap.set(val, { key: val, value: val, label: val, rows: [] });
+      }
+    } else if (kanbanCol?.type === "yesno") {
+      bucketMap.set("1", { key: "1", value: "1", label: "ใช่", rows: [] });
+      bucketMap.set("0", { key: "0", value: "0", label: "ไม่ใช่", rows: [] });
     }
 
     for (const row of filteredRows) {
@@ -213,8 +292,9 @@ export default function RuntimeKanban({
       bucketMap.get(key)!.rows.push(row);
     }
 
-    return Array.from(bucketMap.values());
-  }, [filteredRows, kanbanCol, d.kanban_lanes]);
+    const list = Array.from(bucketMap.values());
+    return d.kanban_show_empty_lanes === false ? list.filter((l) => l.rows.length > 0) : list;
+  }, [filteredRows, kanbanCol, refLanes, d.kanban_lanes, d.kanban_show_empty_lanes]);
 
   const canDrag =
     d.kanban_allow_drag !== false &&
@@ -417,7 +497,7 @@ export default function RuntimeKanban({
                           key={row.id}
                           draggable={rowDraggable}
                           style={cardStyle}
-                          className={`kanban-card ${dragRowId === Number(row.id) ? "is-dragging" : ""} ${movingId === Number(row.id) ? "is-moving" : ""}`}
+                          className={`kanban-card kanban-card-style-${d.kanban_card_style || "card"} ${dragRowId === Number(row.id) ? "is-dragging" : ""} ${movingId === Number(row.id) ? "is-moving" : ""}`}
                           onDragStart={(e) => {
                             if (!rowDraggable) return;
                             setDragRowId(Number(row.id));
@@ -430,6 +510,9 @@ export default function RuntimeKanban({
                           }}
                           onClick={() => onOpenReference?.(table, Number(row.id), "detail", runtimeView)}
                         >
+                          {imageCol && row[imageCol.name] && (
+                            <img className="kanban-card-image" src={String(row[imageCol.name])} alt="" loading="lazy" />
+                          )}
                           <div className="kanban-card-title">
                             {titleCol ? renderFieldVal(titleCol, row) : String(row.__label ?? `#${row.id}`)}
                           </div>
@@ -443,7 +526,7 @@ export default function RuntimeKanban({
                                 if (val == null || val === "") return null;
                                 return (
                                   <div key={c.name} className="kanban-card-field">
-                                    <span className="kanban-field-label">{c.label}</span>
+                                    {d.kanban_show_labels !== false && <span className="kanban-field-label">{c.label}</span>}
                                     <span className="kanban-field-value">{renderFieldVal(c, row)}</span>
                                   </div>
                                 );
@@ -460,6 +543,49 @@ export default function RuntimeKanban({
           })}
         </div>
       )}
+            </div>
+          </div>
+          <div className="data-pagination">
+            <label>
+              <span>ต่อหน้า</span>{" "}
+              <SearchSelect
+                aria-label="รายการต่อหน้า"
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setPage(1);
+                }}
+              >
+                {[10, 25, 50, 100].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </SearchSelect>
+            </label>
+            <span role="status" title={`หน้า ${page} / ${pages} · ทั้งหมด ${total} รายการ`}>
+              หน้า {page} / {pages}
+              <span className="pagination-total"> · {total} รายการ</span>
+            </span>
+            <div className="row">
+              <button
+                type="button"
+                disabled={loading || page <= 1}
+                aria-label="หน้าก่อนหน้า"
+                title="หน้าก่อนหน้า"
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                <Icon name="chevron" width="16" height="16" style={{ transform: "rotate(180deg)" }} />
+              </button>
+              <button
+                type="button"
+                disabled={loading || page >= pages}
+                aria-label="หน้าถัดไป"
+                title="หน้าถัดไป"
+                onClick={() => setPage((p) => Math.min(pages, p + 1))}
+              >
+                <Icon name="chevron" width="16" height="16" />
+              </button>
             </div>
           </div>
         </section>
