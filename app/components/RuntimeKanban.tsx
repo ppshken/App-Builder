@@ -23,6 +23,8 @@ type Props = {
   dataRevision?: number;
   realtimeActive?: boolean;
   dashboardSearch?: string;
+  initialValues?: Record<string, unknown>;
+  onReturn?: (message?: string) => void;
   onOpenReference?: (table: string, id: number, kind?: "detail" | "form", source?: AppView) => void;
   onNavigate?: (view: AppView, id?: number, values?: Record<string, unknown>, source?: AppView) => void;
   onDataChange?: () => void;
@@ -45,6 +47,8 @@ export default function RuntimeKanban({
   dataRevision = 0,
   realtimeActive = true,
   dashboardSearch,
+  initialValues,
+  onReturn,
   onOpenReference,
   onNavigate,
   onDataChange,
@@ -54,6 +58,8 @@ export default function RuntimeKanban({
   const { settings } = useAppSettings();
   const rights = tableAccess(access, table);
   const realtimeRevision = useRealtimeRevision(table, realtimeActive);
+  const requestedRelated = runtimeView?.position === "inline" ? (initialValues?.__related_scope as { owner?: string; id?: number; column?: string } | undefined) : undefined;
+  const relatedScope = requestedRelated && typeof requestedRelated.owner === "string" && /^[a-z][a-z0-9_]{0,40}$/.test(requestedRelated.owner) && typeof requestedRelated.column === "string" && /^[a-z][a-z0-9_]{0,40}$/.test(requestedRelated.column) && Number.isSafeInteger(requestedRelated.id) && requestedRelated.id! > 0 ? requestedRelated : undefined;
 
   const [meta, setMeta] = useState<TableMeta | null>(null);
   const [rows, setRows] = useState<Record<string, any>[]>([]);
@@ -106,6 +112,7 @@ export default function RuntimeKanban({
       p.set("sort", runtimeView.sort_column);
       p.set("dir", runtimeView.sort_dir || "desc");
     }
+    if (relatedScope) p.set("filters", JSON.stringify([{ column: relatedScope.column!, op: "eq", value: String(relatedScope.id) }]));
     if (previewEmail) p.set("as", previewEmail);
     if (application && application !== "default") p.set("app", application);
 
@@ -164,7 +171,7 @@ export default function RuntimeKanban({
       active = false;
       controller.abort();
     };
-  }, [table, page, pageSize, debouncedSearch, runtimeView?.slice_name, runtimeView?.sort_column, runtimeView?.sort_dir, previewEmail, application, dataRevision, realtimeRevision, localRev]);
+  }, [table, page, pageSize, debouncedSearch, runtimeView?.slice_name, runtimeView?.sort_column, runtimeView?.sort_dir, relatedScope?.column, relatedScope?.id, previewEmail, application, dataRevision, realtimeRevision, localRev]);
 
   const kanbanCol = useMemo(() => {
     if (!meta) return undefined;
@@ -389,6 +396,17 @@ export default function RuntimeKanban({
 
   return (
     <div className="runtime-content runtime-kind-kanban">
+      {relatedScope && (
+        <div className="related-inline-page-header">
+          <button type="button" className="icon-button" aria-label="กลับหน้ารายละเอียด" onClick={() => (onReturn ? onReturn() : history.back())}>
+            <Icon name="back" />
+          </button>
+          <div>
+            <h2>{runtimeView?.label}</h2>
+            <p className="hint">รายการที่อ้างอิงกับข้อมูลที่เลือก</p>
+          </div>
+        </div>
+      )}
       <div>
         <section className="panel data-panel" aria-label={runtimeView?.label || "กระดานคัมบัง"}>
           <div className="runtime-search-controls">

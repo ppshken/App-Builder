@@ -17,6 +17,8 @@ type Props = {
   dataRevision?: number;
   realtimeActive?: boolean;
   dashboardSearch?: string;
+  initialValues?: Record<string, unknown>;
+  onReturn?: (message?: string) => void;
   onOpenReference?: (table: string, id: number, kind?: "detail" | "form", source?: AppView) => void;
   onReady?: () => void;
 };
@@ -49,12 +51,16 @@ export default function RuntimeTimeline({
   dataRevision = 0,
   realtimeActive = true,
   dashboardSearch,
+  initialValues,
+  onReturn,
   onOpenReference,
   onReady,
 }: Props) {
   const { application } = useAuth();
   const { settings } = useAppSettings();
   const realtimeRevision = useRealtimeRevision(table, realtimeActive);
+  const requestedRelated = runtimeView?.position === "inline" ? (initialValues?.__related_scope as { owner?: string; id?: number; column?: string } | undefined) : undefined;
+  const relatedScope = requestedRelated && typeof requestedRelated.owner === "string" && /^[a-z][a-z0-9_]{0,40}$/.test(requestedRelated.owner) && typeof requestedRelated.column === "string" && /^[a-z][a-z0-9_]{0,40}$/.test(requestedRelated.column) && Number.isSafeInteger(requestedRelated.id) && requestedRelated.id! > 0 ? requestedRelated : undefined;
 
   const d = useMemo(
     () => displaySettings(runtimeView?.display, settings.display_defaults.timeline),
@@ -79,6 +85,7 @@ export default function RuntimeTimeline({
     const hdrs: Record<string, string> = { "x-nocode-app": application, "x-nocode-route-app": application };
     const p = new URLSearchParams({ page: "1", page_size: "300" });
     if (runtimeView?.slice_name) p.set("slice", runtimeView.slice_name);
+    if (relatedScope) p.set("filters", JSON.stringify([{ column: relatedScope.column!, op: "eq", value: String(relatedScope.id) }]));
     if (previewEmail) p.set("as", previewEmail);
     if (application && application !== "default") p.set("app", application);
 
@@ -122,7 +129,7 @@ export default function RuntimeTimeline({
       active = false;
       controller.abort();
     };
-  }, [table, runtimeView?.slice_name, previewEmail, application, dataRevision, realtimeRevision]);
+  }, [table, runtimeView?.slice_name, relatedScope?.column, relatedScope?.id, previewEmail, application, dataRevision, realtimeRevision]);
 
   const spanDays = scale === "day" ? 14 : scale === "week" ? 30 : 90;
   const winStart = anchorMs;
@@ -192,6 +199,17 @@ export default function RuntimeTimeline({
 
   return (
     <div className="runtime-content runtime-kind-timeline">
+      {relatedScope && (
+        <div className="related-inline-page-header">
+          <button type="button" className="icon-button" aria-label="กลับหน้ารายละเอียด" onClick={() => (onReturn ? onReturn() : history.back())}>
+            <Icon name="back" />
+          </button>
+          <div>
+            <h2>{runtimeView?.label}</h2>
+            <p className="hint">รายการที่อ้างอิงกับข้อมูลที่เลือก</p>
+          </div>
+        </div>
+      )}
       <div>
         <section className="panel data-panel" aria-label={runtimeView?.label || "ไทม์ไลน์"}>
           <div className="runtime-search-controls">

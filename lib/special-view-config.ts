@@ -24,7 +24,7 @@ export function validateSpecialDisplay(d:ViewDisplay,cols:Column[]){
     chart_palette:['theme','vibrant','ocean','sunset','forest','pastel','monochrome'],
     chart_curve:['smooth','linear','step'],
     chart_number_format:['standard','compact','currency','percent'],
-    chart_legend:['bottom','right','top','none'],
+    chart_legend:['bottom','scroll','right','top','none'],
     calendar_mode:['month','week','day','agenda'],
     dashboard_layout:['auto','stack','grid','tabs'],
   })){const v=(d as Record<string,unknown>)[key];if(v!==undefined&&!choices.includes(String(v)))throw Error('ตัวเลือกรูปแบบแผนที่ กราฟ ปฏิทิน หรือแดชบอร์ดไม่ถูกต้อง');}

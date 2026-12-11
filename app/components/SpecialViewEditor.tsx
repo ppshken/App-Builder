@@ -124,7 +124,7 @@ return <section className="special-view-settings"><h3>{({map:'ตั้งค่
     </details>;
   })}
 </div>}
-{choice('ตำแหน่งคำอธิบายสี (Legend)','chart_legend',[['bottom','ด้านล่างกราฟ'],['right','ด้านขวากราฟ'],['top','ด้านบนกราฟ'],['none','ซ่อน Legend']])}
+{choice('ตำแหน่งคำอธิบายสี (Legend)','chart_legend',[['bottom','ด้านล่างกราฟ'],['scroll','แนวนอน เลื่อนได้'],['right','ด้านขวากราฟ'],['top','ด้านบนกราฟ'],['none','ซ่อน Legend']])}
 <div className="field"><label>คำอธิบายใต้หัวข้อกราฟ (ไม่บังคับ)<input aria-label="คำอธิบายกราฟ" maxLength={120} placeholder="เช่น สรุปผลการตรวจสภาพรถบัสประจำเดือน" disabled={busy} value={d.chart_subtitle||''} onChange={e=>patch({chart_subtitle:e.target.value})}/></label></div>
 </details>
 <p className="hint">คำนวณจากทุกแถวที่มีสิทธิ์เห็นในตารางหรือ Slice สูงสุด 100,000 รายการ · กดกลุ่มหรือแท่งเพื่อดูรายการต้นทาง · รองรับดาวน์โหลดรูป SVG</p>

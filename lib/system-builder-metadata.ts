@@ -3,7 +3,7 @@ import {tableAccess} from './access';
 import {ACTION_KINDS,actionPermission,type ActionKind} from './action-config';
 import {applicationTable} from './application-context';
 import {AuthError} from './auth-error';
-import {IDENT,SQLTYPE,normalizeMaxLength,type Column} from './columns';
+import {IDENT,SQLTYPE,assertNoVirtualFormulaCycle,normalizeMaxLength,type Column} from './columns';
 import type {DatabaseFilter,DatabaseSession} from './database-core';
 import {parseExpression} from './expression';
 import {createManagedSchemaInSession} from './managed-schema';
@@ -201,6 +201,7 @@ export async function createSystemTable(session:DatabaseSession,context:ManagedR
       ref_allow_add:item.ref_allow_add?1:0,
       image_path:typeof item.image_path==='string'&&item.image_path.trim()?item.image_path.trim():null,
       file_path:typeof item.file_path==='string'&&item.file_path.trim()?item.file_path.trim():null,
+      auto_number:item.auto_number&&typeof item.auto_number==='object'?item.auto_number as Column['auto_number']:null,
     };
     try{assertUniqueColumn(column);}catch(error){throw new AuthError((error as Error).message,400);}
     normalized.push(column);
@@ -214,6 +215,13 @@ export async function createSystemTable(session:DatabaseSession,context:ManagedR
       throw new AuthError('ไม่พบตารางอ้างอิง '+target+' ในแอปนี้',400);
     }
   }
+
+  const loadPeerCols=async(otherTable:string)=>{
+    try{return (await systemManagedTableColumns(session,context.application.id,otherTable)).columns;}
+    catch{return [];}
+  };
+  try{await assertNoVirtualFormulaCycle(name,normalized,loadPeerCols);}
+  catch(error){throw new AuthError((error as Error).message,400);}
 
   await createManagedSchemaInSession(session,[{name,columns:normalized}],[...refTargets]);
   await session.execute({
@@ -240,6 +248,7 @@ export async function createSystemTable(session:DatabaseSession,context:ManagedR
         ref_allow_add:col.ref_allow_add?1:0,
         image_path:col.image_path??null,
         file_path:col.file_path??null,
+        auto_number_json:col.auto_number?JSON.stringify(col.auto_number):null,
       },
     });
   }
@@ -385,8 +394,17 @@ export async function updateSystemTable(session:DatabaseSession,context:ManagedR
       ref_allow_add:item.ref_allow_add?1:0,
       image_path:typeof item.image_path==='string'&&item.image_path.trim()?item.image_path.trim():null,
       file_path:typeof item.file_path==='string'&&item.file_path.trim()?item.file_path.trim():null,
+      auto_number:item.auto_number&&typeof item.auto_number==='object'?item.auto_number as Column['auto_number']:null,
     };
     try{assertUniqueColumn(column);}catch(error){throw new AuthError((error as Error).message,400);}
+    if(column.is_virtual&&column.virtual_expr){
+      const loadPeerCols=async(otherTable:string)=>{
+        try{return (await systemManagedTableColumns(session,context.application.id,otherTable)).columns;}
+        catch{return [];}
+      };
+      try{await assertNoVirtualFormulaCycle(tableName,[...existingCols,column],loadPeerCols);}
+      catch(error){throw new AuthError((error as Error).message,400);}
+    }
 
     if(!column.is_virtual){
       const native=SQLTYPE[column.type];
@@ -421,6 +439,7 @@ export async function updateSystemTable(session:DatabaseSession,context:ManagedR
         ref_allow_add:column.ref_allow_add?1:0,
         image_path:column.image_path??null,
         file_path:column.file_path??null,
+        auto_number_json:column.auto_number?JSON.stringify(column.auto_number):null,
       },
     });
     if(column.type==='ref'&&!column.is_virtual){
@@ -477,6 +496,15 @@ export async function updateSystemTable(session:DatabaseSession,context:ManagedR
       ...(input.auto_number!==undefined?{auto_number_json:input.auto_number?JSON.stringify(input.auto_number):null}:{}),
     };
     const values=Object.fromEntries(Object.entries(rawValues).filter(([k])=>colTableFields.has(k)));
+    if(found.is_virtual&&typeof rawValues.virtual_expr==='string'&&rawValues.virtual_expr.trim()){
+      const candidateCols=existingCols.map(c=>c.name===colName?{...c,virtual_expr:String(rawValues.virtual_expr)}:c);
+      const loadPeerCols=async(otherTable:string)=>{
+        try{return (await systemManagedTableColumns(session,context.application.id,otherTable)).columns;}
+        catch{return [];}
+      };
+      try{await assertNoVirtualFormulaCycle(tableName,candidateCols,loadPeerCols);}
+      catch(error){throw new AuthError((error as Error).message,400);}
+    }
     if(input.is_key){
       for(const peer of existingCols){
         if(peer.name!==colName&&peer.is_key){

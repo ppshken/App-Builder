@@ -58,7 +58,7 @@ export type ViewDisplay = {
   chart_gradient?:boolean;chart_radius?:number;chart_curve?:'smooth'|'linear'|'step';chart_stroke_width?:number;chart_show_dots?:boolean;
   chart_labels?:boolean;chart_show_percent?:boolean;chart_number_format?:'standard'|'compact'|'currency'|'percent';
   chart_value_prefix?:string;chart_value_suffix?:string;
-  chart_grid?:boolean;chart_legend?:'bottom'|'right'|'top'|'none';chart_show_summary?:boolean;chart_kpi_cards?:ChartKpiCard[];
+  chart_grid?:boolean;chart_legend?:'bottom'|'scroll'|'right'|'top'|'none';chart_show_summary?:boolean;chart_kpi_cards?:ChartKpiCard[];
   chart_subtitle?:string;chart_x_title?:string;chart_y_title?:string;
   chart_target?:number|null;chart_target_label?:string;
   calendar_start?:string;calendar_end?:string;calendar_title?:string;calendar_color?:string;calendar_mode?:'month'|'week'|'day'|'agenda';calendar_week_start?:number;calendar_show_time?:boolean;

@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {tableAccess} from './access';
-import {autoNumberText,normalizeAutoNumber,type AutoNumberConfig} from './auto-number';
+import {autoNumberText,normalizeAutoNumber,sanitizeAutoNumberPrefix,type AutoNumberConfig} from './auto-number';
 import {applicationTable} from './application-context';
 import {AuthError} from './auth-error';
 import {IDENT,normalizeValue,type Column} from './columns';
@@ -529,7 +529,7 @@ async function writeSystemChildGroups(
       const forcedInput={...childInput,[link.name]:parentId};
       const nextState:ChildWriteState={depth:state.depth+1,budget:state.budget};
       if(childId===undefined){
-        const childAuto=await allocateSystemAutoNumbers(session,childForm.table,childForm.fields,forcedInput);
+        const childAuto=await allocateSystemAutoNumbers(session,childForm.table,childForm.fields,forcedInput,context,childForm.columns);
         const candidate=await insertCandidate(session,context,childForm,{...forcedInput,...childAuto});
         const values=await formValues(session,context,childForm,candidate,undefined,undefined,{column:link.name,id:parentId});
         const childCreateIf=typeof childForm.definition.create_if==='string'?childForm.definition.create_if.trim():'';
@@ -563,8 +563,17 @@ async function writeSystemChildGroups(
   await assertSystemParentParts(session,context,parentTable,parentColumns,parentId);
 }
 
-async function allocateSystemAutoNumbers(session:DatabaseSession,table:string,physical:Column[],input:Record<string,unknown>){
+async function allocateSystemAutoNumbers(
+  session:DatabaseSession,
+  table:string,
+  physical:Column[],
+  input:Record<string,unknown>,
+  context?:ManagedRuntimeContext,
+  allColumns?:Column[],
+){
   const generated:Record<string,string>={};
+  let reader:ReturnType<typeof systemExpressionReader>|undefined;
+  let evalOpts:Awaited<ReturnType<typeof expressionEvalOptions>>|undefined;
   for(const col of physical){
     const rawJson=(col as Column&{auto_number_json?:string|null}).auto_number_json;
     let parsed:unknown=col.auto_number??null;
@@ -576,6 +585,23 @@ async function allocateSystemAutoNumbers(session:DatabaseSession,table:string,ph
     try{config=normalizeAutoNumber(parsed,col);}catch{config=null;}
     if(!config)continue;
     if(input[col.name]!=null&&String(input[col.name]).trim()!=='')continue;
+    let resolvedPrefix=config.prefix;
+    if(config.prefix_mode==='formula'&&config.prefix_expr?.trim()){
+      if(!context)throw new AuthError('ไม่พบข้อมูลบริบทสำหรับคำนวณสูตรข้อความนำหน้าเลขรัน',500);
+      reader??=systemExpressionReader(session,context);
+      evalOpts??=await expressionEvalOptions(session,context,table,allColumns??physical);
+      const evalRow:Record<string,Value>={
+        id:null,
+        ...Object.fromEntries(physical.map(c=>[c.name,normalizeValue(c,input[c.name])])),
+        ...generated,
+      };
+      try{
+        const val=await evaluateAsyncExpression(config.prefix_expr,evalRow,reader,evalOpts);
+        resolvedPrefix=sanitizeAutoNumberPrefix(val);
+      }catch(e){
+        throw new AuthError('คำนวณสูตรข้อความนำหน้าเลขรันไม่สำเร็จ: '+(e instanceof Error?e.message:''),422);
+      }
+    }
     let maxNum=0;
     let after:number|string=0;
     for(;;){
@@ -587,8 +613,8 @@ async function allocateSystemAutoNumbers(session:DatabaseSession,table:string,ph
       for(const r of rows){
         after=String(r.id);
         const val=typeof r[col.name]==='string'?String(r[col.name]):'';
-        if(!val.startsWith(config.prefix)||(config.suffix&&!val.endsWith(config.suffix)))continue;
-        const body=val.slice(config.prefix.length,config.suffix?val.length-config.suffix.length:val.length);
+        if(!val.startsWith(resolvedPrefix)||(config.suffix&&!val.endsWith(config.suffix)))continue;
+        const body=val.slice(resolvedPrefix.length,config.suffix?val.length-config.suffix.length:val.length);
         if(/^\d+$/.test(body)){
           const n=Number(body);
           if(Number.isSafeInteger(n)&&n>maxNum)maxNum=n;
@@ -598,7 +624,7 @@ async function allocateSystemAutoNumbers(session:DatabaseSession,table:string,ph
     }
     let next=Math.max(maxNum+1,config.start);
     for(let attempts=0;attempts<1000;attempts++,next++){
-      const candidate=autoNumberText(config,next);
+      const candidate=autoNumberText(config,next,resolvedPrefix);
       const exists=(await session.execute({
         kind:'select',table:'t_'+table,columns:['id'],filters:[eq(col.name,candidate)],limit:1,
       })).rows.length>0;
@@ -621,9 +647,9 @@ export async function prepareManagedActionInsert(session:DatabaseSession,context
     else cleanInput[k]=v;
   }
   const form:ManagedFormDefinition={table,label:String(definition.label??table),fields:physical,columns,definition};
-  const autoNumbers=await allocateSystemAutoNumbers(session,table,physical,cleanInput);
-  const withAuto={...cleanInput,...autoNumbers};
-  const defaulted=await insertDefaults(session,context,form,withAuto);
+  const defaultedBeforeAuto=await insertDefaults(session,context,form,cleanInput);
+  const autoNumbers=await allocateSystemAutoNumbers(session,table,physical,defaultedBeforeAuto,context,columns);
+  const defaulted={...defaultedBeforeAuto,...autoNumbers};
   const values=await formValues(session,context,form,defaulted);
   const {access,user}=context;
   const createIf=typeof definition.create_if==='string'?definition.create_if.trim():'';

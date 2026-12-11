@@ -4,7 +4,7 @@ import type {AppView} from '@/lib/views';
 import type {Column} from '@/lib/columns';
 import type {RelatedList} from '@/lib/lists';
 import {detailItemOrder,type ViewDisplay} from '@/lib/view-display';
-import {DETAIL_PRESENTATIONS,type DetailFieldDisplay} from '@/lib/detail-field-config';
+import {DETAIL_BORDER_SIDES,DETAIL_BORDER_WIDTHS,DETAIL_PRESENTATIONS,type DetailBorderSide,type DetailFieldDisplay} from '@/lib/detail-field-config';
 import SearchSelect from './SearchSelect';
 import ColumnDragHandle from './ColumnDragHandle';
 import Icon from './Icon';
@@ -39,6 +39,7 @@ export default function DetailColumnEditor({view,cols,related=[],busy,onChange}:
       {select('เมื่อไม่มีข้อมูล',f.hide_empty===undefined?'inherit':String(f.hide_empty),[['inherit','ตามค่าของหน้า'],['true','ซ่อนช่อง'],['false','แสดงช่อง']],v=>fieldPatch(item.name,{hide_empty:v==='inherit'?undefined:v==='true'}))}
       {f.presentation==='excerpt'&&<label>จำนวนบรรทัด<input type="number" aria-label={'จำนวนบรรทัด · '+title} min={1} max={10} value={f.lines||3} disabled={busy} onChange={e=>fieldPatch(item.name,{lines:Number(e.target.value)})}/></label>}
      </>}
+     {item.related&&(()=>{const sides:DetailBorderSide[]=f.border_sides??['top'];const bw=f.border_width??1;const toggleSide=(side:DetailBorderSide)=>{const next=sides.includes(side)?sides.filter(s=>s!==side):[...sides,side];fieldPatch(item.name,{border_sides:next});};return <div className="detail-border-sides-row"><div className="detail-border-sides-control"><span>เส้นขอบ</span><div className="detail-border-sides-pills" role="group" aria-label={'เส้นขอบ · '+title}>{DETAIL_BORDER_SIDES.map(([side,lbl])=><button key={side} type="button" disabled={busy} aria-pressed={sides.includes(side)} onClick={()=>toggleSide(side)}>{lbl}</button>)}</div></div><div className="detail-border-sides-control"><span>ความหนาเส้น</span><div className="detail-border-sides-pills" role="group" aria-label={'ความหนาเส้น · '+title}>{DETAIL_BORDER_WIDTHS.map(w=><button key={w} type="button" disabled={busy||!sides.length} aria-pressed={bw===w} onClick={()=>fieldPatch(item.name,{border_width:w})}>{w}px</button>)}</div></div></div>;})()}
      <button type="button" disabled={busy} onClick={()=>{const next={...d.detail_fields};delete next[item.name];patch({...d,detail_fields:next,...(item.related?{related:{...d.related,[item.key]:{...d.related?.[item.key],title:undefined}}}:{})});}}>คืนค่ารูปแบบช่องนี้</button>
     </div>}
     </div>;

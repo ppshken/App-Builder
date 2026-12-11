@@ -179,8 +179,24 @@ export function invalidateCachesForPhysicalTables(tables: Iterable<string>): voi
       raw === '_sessions' ||
       raw === '_users' ||
       raw === '_roles' ||
+      raw === '_tables' ||
+      raw === '_table_shares' ||
+      raw === '_application_datasets' ||
+      raw === '_application_members' ||
       raw === '_application_roles' ||
-      raw === '_applications'
+      raw === '_application_local_roles' ||
+      raw === '_application_role_tables' ||
+      raw === '_application_role_actions' ||
+      raw === '_role_tables' ||
+      raw === '_role_actions' ||
+      raw === '_role_row_rules' ||
+      raw === '_application_role_row_rules' ||
+      raw === '_applications' ||
+      raw.endsWith('_table_overlays') ||
+      raw.endsWith('_role_actions') ||
+      raw.endsWith('_role_tables') ||
+      raw.endsWith('_role_row_rules') ||
+      raw.endsWith('_application_local_roles')
     ) {
       clearIdentity = true;
     }

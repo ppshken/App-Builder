@@ -27,7 +27,15 @@ const arities: Record<string, [number, number]> = {
   ORDERBY:[2,41],SELECT: [2, 3], SUM: [1, 1], RIGHT: [2, 2], TEXT: [1, 2], INDEX: [2, 2], ANY: [1, 1],
 };
 export const FUNCTION_NAMES = Object.keys(arities);
-function fail(message: string, at?: number): never { throw new Error(message + (at === undefined ? "" : ` (ตำแหน่ง ${at + 1})`)); }
+export class FormulaError extends Error {
+  readonly position?: number;
+  constructor(message: string, at?: number) {
+    super(message + (at === undefined ? "" : ` (ตำแหน่ง ${at + 1})`));
+    this.name = "FormulaError";
+    if (at !== undefined) this.position = at + 1;
+  }
+}
+function fail(message: string, at?: number): never { throw new FormulaError(message, at); }
 export const isBlank = (v: unknown) => v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0);
 export function asBoolean(v: Value): boolean {
   if (typeof v === "boolean") return v;
@@ -177,6 +185,7 @@ export function parseExpression(source: string): Node {
       } else if (tokens[p].text === ".") {
         p++; const property = tokens[p++];
         if (property.kind !== "column" || property.text.startsWith("_") || token.text.startsWith("_")) fail("ดึงข้อมูลจาก Ref ด้วย [product].[product_price]", token.start);
+        if (tokens[p].text === ".") fail("รุ่นนี้รองรับการอ้างอิง Ref ข้ามได้ 1 ชั้น เช่น [ref].[column] ไม่รองรับหลายช่วง", tokens[p].start);
         node = { kind: "deref", column: token.text, name: property.text, start: property.start, end: property.end, refStart: token.start, refEnd: token.end };
       } else node = { kind: "column", name: token.text, start: token.start, end: token.end };
     }
@@ -349,7 +358,7 @@ export function renameReference(source: string, oldName: string, newName: string
 const parsedCache = new Map<string, Node>();
 // Formatting rules are fixed; values are still evaluated with this call's clock.
 const bangkokDateFormatter = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Bangkok", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
-export type ExpressionTable = { columns: string[]; key: string; rows: Record<string, Value>[]; labels: Record<string, string>; labelImages?:Record<string,string>; refs?: Record<string, string>; relatedRefs?: Record<string, string>; reference_scope?:{ownerTable:string;parentIds:number[]};related_scope?:{ownerTable:string;parentIds:number[];refColumns?:string[];blankRefColumns?:string[]} };
+export type ExpressionTable = { columns: string[]; key: string; rows: Record<string, Value>[]; labels: Record<string, string>; labelImages?:Record<string,string>; refs?: Record<string, string>; relatedRefs?: Record<string, string>; partialVirtuals?: boolean; reference_scope?:{ownerTable:string;parentIds:number[]};related_scope?:{ownerTable:string;parentIds:number[];refColumns?:string[];blankRefColumns?:string[]} };
 export type ExpressionUser = {userId?:number;userName?:string;userRole?:string;userRoleKey?:string;userSettings?:Record<string,Value>};
 export type RelatedReadScope = {ownerTable?:string;parentIds:(string|number)[];refColumn?:string;columns?:string[];includeBlank?:boolean};
 export type ExpressionContext = ExpressionUser & { getAggregate?:AggregateReader;metrics?:FormulaEvalMetrics;enableSelectMemo?:boolean; getEqualityRows?:(data:ExpressionTable,column:string,value:Value)=>Record<string,Value>[]|undefined; tableName?: string; columnTypes?:Record<string,string>;tables?: Record<string, ExpressionTable>; getReferenceTable?:(name:string,column:string,id:number)=>ExpressionTable;getTable?: (name: string, columns?: string[]) => ExpressionTable; getRelatedTable?: (name: string, column: string, scope?:RelatedReadScope) => ExpressionTable; getSelectTable?:(name:string,columns:string[],scope:RelatedReadScope)=>ExpressionTable|undefined; getFilteredTable?:(name:string,columns:string[],filterColumn:string,filterValue:Value)=>ExpressionTable|undefined; refTables?: Record<string, string> };

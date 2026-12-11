@@ -4,6 +4,7 @@ import {identityFloor} from './database-identity';
 import {installAuditing} from './audit-schema';
 import {installReleaseRevisionTracking,releaseRevisionStamp} from './release-data-revisions';
 import {APPLICATION_CONFIG_DROP_ORDER,applicationTable,validApplicationId} from './application-context';
+import {invalidateCachesForPhysicalTables} from './server-cache';
 
 export function openSqliteDatabaseAdapter(path:string) {
   const database=new Database(path);
@@ -18,11 +19,19 @@ export function sqliteDatabaseAdapter(database: Database.Database, ownsConnectio
     const result=tail.then(()=>{if(closed) throw new Error('Database adapter closed'); return operation();});
     tail=result.catch(()=>{}); return result;
   };
+  let activeTxTouched: Set<string> | null = null;
+  const noteWrite = (tableName: string | undefined, query?: DatabaseQuery) => {
+    if (!tableName) return;
+    if (tableName === '_sessions' && query?.kind === 'update' && Object.keys(query.values).every(k => k === 'last_seen')) return;
+    if (activeTxTouched) activeTxTouched.add(tableName);
+    else invalidateCachesForPhysicalTables([tableName]);
+  };
   const execute = async (query: DatabaseQuery) => {
     if(query.kind==='dropApplicationConfig'){
       if(!database.inTransaction||!database.pragma('foreign_keys',{simple:true}))throw new Error('Application removal requires a transaction with foreign keys enabled');
       if(!validApplicationId(query.appId)||query.appId==='default')throw new Error('Invalid application removal scope');
       for(const logical of APPLICATION_CONFIG_DROP_ORDER)database.exec('DROP TABLE '+databaseIdentifier(applicationTable(query.appId,logical)));
+      noteWrite('*');
       return {rows:[],affected:0};
     }
     if(query.kind==='managedImportMode'){
@@ -34,6 +43,7 @@ export function sqliteDatabaseAdapter(database: Database.Database, ownsConnectio
       if(!database.inTransaction||!database.pragma('foreign_keys',{simple:true}))throw new Error('Managed schema requires a transaction with foreign keys enabled');
       for(const table of query.tables)database.exec(compileDatabaseQuery('sqlite',table).text.replace('CREATE TABLE IF NOT EXISTS ','CREATE TABLE '));
       for(const index of query.indexes)database.exec(compileDatabaseQuery('sqlite',index).text.replace('IF NOT EXISTS ',''));
+      noteWrite('*');
       return {rows:[],affected:0};
     }
     if(query.kind==='assertEmptySchema'){
@@ -64,19 +74,24 @@ export function sqliteDatabaseAdapter(database: Database.Database, ownsConnectio
     const sql=compileDatabaseQuery('sqlite',query), statement=database.prepare(sql.text);
     if(query.kind==='insert'&&query.returning?.length){
       const rows=statement.all(...sql.values) as Record<string,unknown>[];
+      noteWrite(query.table,query);
       return {rows,affected:rows.length};
     }
     if(query.kind==='select'||query.kind==='aggregate'||query.kind==='migrationLock'||query.kind==='tableExists'||query.kind==='columnNames'||query.kind==='countRows'||query.kind==='listReferenceCheck') return {rows:statement.all(...sql.values) as Record<string,unknown>[],affected:0};
-    if(query.kind==='createTable'||query.kind==='createIndex'){statement.run();return {rows:[],affected:0};}
-    return {rows:[],affected:statement.run(...sql.values).changes};
+    if(query.kind==='createTable'||query.kind==='createIndex'){statement.run();noteWrite(query.table,query);return {rows:[],affected:0};}
+    const changes=statement.run(...sql.values).changes;
+    if('table' in query&&typeof query.table==='string')noteWrite(query.table,query);
+    return {rows:[],affected:changes};
   };
   return {
     provider:'sqlite', execute:query=>enqueue(()=>execute(query)),
     transaction:operation=>enqueue(async()=>{
       database.exec('BEGIN IMMEDIATE'); let active=true;
+      const touched=new Set<string>();
+      activeTxTouched=touched;
       const session:DatabaseSession={execute:query=>active?execute(query):Promise.reject(new Error('Transaction session closed'))};
-      try {const result=await operation(session); active=false; database.exec('COMMIT'); return result;}
-      catch(error) {active=false; database.exec('ROLLBACK'); throw error;}
+      try {const result=await operation(session); active=false; activeTxTouched=null; database.exec('COMMIT'); if(touched.size>0)invalidateCachesForPhysicalTables(touched); return result;}
+      catch(error) {active=false; activeTxTouched=null; database.exec('ROLLBACK'); throw error;}
     }),
     close:()=>enqueue(()=>{closed=true;if(ownsConnection) database.close();}),
   };

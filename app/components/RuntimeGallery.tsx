@@ -18,6 +18,8 @@ type Props = {
   dataRevision?: number;
   realtimeActive?: boolean;
   dashboardSearch?: string;
+  initialValues?: Record<string, unknown>;
+  onReturn?: (message?: string) => void;
   onOpenReference?: (table: string, id: number, kind?: "detail" | "form", source?: AppView) => void;
   onReady?: () => void;
 };
@@ -37,12 +39,16 @@ export default function RuntimeGallery({
   dataRevision = 0,
   realtimeActive = true,
   dashboardSearch,
+  initialValues,
+  onReturn,
   onOpenReference,
   onReady,
 }: Props) {
   const { application, expressionUser } = useAuth();
   const { settings } = useAppSettings();
   const realtimeRevision = useRealtimeRevision(table, realtimeActive);
+  const requestedRelated = runtimeView?.position === "inline" ? (initialValues?.__related_scope as { owner?: string; id?: number; column?: string } | undefined) : undefined;
+  const relatedScope = requestedRelated && typeof requestedRelated.owner === "string" && /^[a-z][a-z0-9_]{0,40}$/.test(requestedRelated.owner) && typeof requestedRelated.column === "string" && /^[a-z][a-z0-9_]{0,40}$/.test(requestedRelated.column) && Number.isSafeInteger(requestedRelated.id) && requestedRelated.id! > 0 ? requestedRelated : undefined;
 
   const [meta, setMeta] = useState<TableMeta | null>(null);
   const [rows, setRows] = useState<Record<string, any>[]>([]);
@@ -72,6 +78,7 @@ export default function RuntimeGallery({
       p.set("sort", runtimeView.sort_column);
       p.set("dir", runtimeView.sort_dir || "desc");
     }
+    if (relatedScope) p.set("filters", JSON.stringify([{ column: relatedScope.column!, op: "eq", value: String(relatedScope.id) }]));
     if (previewEmail) p.set("as", previewEmail);
     if (application && application !== "default") p.set("app", application);
 
@@ -115,7 +122,7 @@ export default function RuntimeGallery({
       active = false;
       controller.abort();
     };
-  }, [table, runtimeView?.slice_name, runtimeView?.sort_column, runtimeView?.sort_dir, previewEmail, application, dataRevision, realtimeRevision]);
+  }, [table, runtimeView?.slice_name, runtimeView?.sort_column, runtimeView?.sort_dir, relatedScope?.column, relatedScope?.id, previewEmail, application, dataRevision, realtimeRevision]);
 
   const imageCol = useMemo(() => {
     if (!meta) return undefined;
@@ -174,6 +181,17 @@ export default function RuntimeGallery({
 
   return (
     <div className="runtime-content runtime-kind-gallery">
+      {relatedScope && (
+        <div className="related-inline-page-header">
+          <button type="button" className="icon-button" aria-label="กลับหน้ารายละเอียด" onClick={() => (onReturn ? onReturn() : history.back())}>
+            <Icon name="back" />
+          </button>
+          <div>
+            <h2>{runtimeView?.label}</h2>
+            <p className="hint">รายการที่อ้างอิงกับข้อมูลที่เลือก</p>
+          </div>
+        </div>
+      )}
       <div>
         <section className="panel data-panel" aria-label={runtimeView?.label || "แกลเลอรีรูปภาพ"}>
           <div className="runtime-search-controls">

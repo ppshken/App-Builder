@@ -18,7 +18,7 @@ import {withAuth} from "@/lib/auth-api";
 import { NextResponse } from "next/server";
 import { db, columnsOf, tableExists } from "@/lib/db";
 import { assertIdentifier } from "@/lib/columns";
-import { VIEW_KINDS, VIEW_POSITIONS, VIEW_ICONS } from "@/lib/views";
+import { INLINE_VIEW_KINDS, VIEW_KINDS, VIEW_POSITIONS, VIEW_ICONS } from "@/lib/views";
 import { bad, errorMessage, readBody } from "@/lib/api";
 import { validateDisplay } from "@/lib/view-display";
 import { validateViewCondition, viewIsVisible } from "@/lib/view-visibility";
@@ -63,7 +63,7 @@ export function writeView(b:Awaited<ReturnType<typeof readBody>>,existing=false,
     const slice = ["dashboard","custom"].includes(b.kind)?null:sliceFor(b.slice_name || null, b.table_name);
     const inlineRef = b.position === "inline" ? b.inline_ref ?? previous?.inline_ref ?? "" : "";
     if(b.position === "inline") {
-      if(!["list","table"].includes(b.kind))throw new Error("Inline View ใช้รูปแบบรายการหรือตารางเท่านั้น");
+      if(!INLINE_VIEW_KINDS.includes(b.kind as (typeof INLINE_VIEW_KINDS)[number]))throw new Error("Inline View รองรับรูปแบบ รายการ, ตาราง, แกลเลอรี, กราฟ, คัมบัง, ตารางสรุป, แผนที่ และไทม์ไลน์ เท่านั้น");
       if(slice)throw new Error("Inline View ใช้ตารางโดยตรง ระบบกรองด้วย Ref ของแถวต้นทางให้แล้ว");
       if(!columnsOf(b.table_name).some(c=>c.name===inlineRef && c.type==="ref" && !c.is_virtual))throw new Error("กรุณาเลือกคอลัมน์ Ref ที่เก็บในตารางสำหรับ Inline View");
       if(b.sort_column!=="id" && columnsOf(b.table_name).find(c=>c.name===b.sort_column)?.is_virtual)throw new Error("Inline View ต้องเรียงด้วยคอลัมน์ที่เก็บในตาราง เพื่อดึงข้อมูลทีละหน้า");

@@ -156,6 +156,18 @@
   max-height: 360px;
   overflow-y: auto;
 }
+.modern-chart-body.legend-scroll .modern-chart-legend {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 4px;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+}
+.modern-chart-body.legend-scroll .modern-chart-legend button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
 .modern-chart-legend button {
   display: inline-flex;
   align-items: center;

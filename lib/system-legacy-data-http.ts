@@ -8,7 +8,7 @@ import {authFailure,authJsonResponse} from './auth-http-response';
 import {assertSameOrigin,cookieToken} from './auth-request';
 import {FORMULA_FIELDS,IDENT,labelImageColumn,labelTextColumn,normalizeValue,refTablesOf,type Column} from './columns';
 import type {DatabaseFilter,DatabaseSession,UniversalDatabase} from './database-core';
-import {asBoolean,directTableReferences,formRefSelects,formRefSnapshotKey,parentSelectReferences,referencePaths,references,relatedReferences,tableReferences,unboundedTableReferences,type ExpressionTable,type Value} from './expression';
+import {FormulaError,asBoolean,directTableReferences,formRefSelects,formRefSnapshotKey,parseExpression,parentSelectReferences,referencePaths,references,relatedReferences,tableReferences,unboundedTableReferences,type ExpressionTable,type Value} from './expression';
 import {isSystemFormulaTable,systemFormulaColumns} from './formula-system-schema';
 import {protectedRequestIdentityOptions} from './request-identity';
 import {applicationEq as eq} from './system-application-access';
@@ -1068,7 +1068,11 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
           return singleId!==null||url.searchParams.get('all')==='1'?rows:rows.slice(0,500);
         });
         return authJsonResponse(request,data,token);
-      }catch(error){return authFailure(error);}
+      }catch(error){
+        if(error instanceof FormulaError)return authFailure(new AuthError(error.message,400));
+        if(!(error instanceof AuthError))console.error('[expression-data] internal error:',error);
+        return authFailure(error);
+      }
     },
 
     async postData(request:Request,table:string){
@@ -1330,7 +1334,11 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
           return {rows,total:rows.length};
         });
         return authJsonResponse(request,data,token);
-      }catch(error){return authFailure(error);}
+      }catch(error){
+        if(error instanceof FormulaError)return authFailure(new AuthError(error.message,400));
+        if(!(error instanceof AuthError))console.error('[expression-data] internal error:',error);
+        return authFailure(error);
+      }
     },
 
     async refOptions(request:Request,table:string){
@@ -1427,7 +1435,11 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
           };
         });
         return authJsonResponse(request,data,token);
-      }catch(error){return authFailure(error);}
+      }catch(error){
+        if(error instanceof FormulaError)return authFailure(new AuthError(error.message,400));
+        if(!(error instanceof AuthError))console.error('[expression-data] internal error:',error);
+        return authFailure(error);
+      }
     },
 
     async listOptions(request:Request,table:string,keys?:unknown){
@@ -1494,13 +1506,35 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
             if(!tableAccess(context.access,owner).read)throw new AuthError('ไม่มีสิทธิ์ดูตารางต้นทาง',403);
             const {columns:ownerCols}=await systemManagedTableColumns(session,context.application.id,owner);
             const ownerRow=await loadNormalizedRow(session,owner,ownerCols,Number(ownerId));
-            const rawList=ownerRow?.[column];
+            let rawList=ownerRow?.[column];
+            const ownerListCol=ownerCols.find(c=>c.name===column);
+            if(ownerRow&&ownerListCol?.is_virtual&&ownerListCol.virtual_expr?.trim()){
+              const ownerReader=systemExpressionReader(session,context);
+              const ownerEvalOpts=await expressionEvalOptions(session,context,owner,ownerCols);
+              const depVirtuals=neededVirtualColumns(ownerCols,[column]);
+              const evalRow:Record<string,Value>={...ownerRow};
+              for(const vc of depVirtuals){
+                try{evalRow[vc.name]=normalizeValue(vc,await evaluateAsyncExpression(vc.virtual_expr!,evalRow,ownerReader,ownerEvalOpts));}
+                catch{evalRow[vc.name]=null;}
+              }
+              rawList=evalRow[column];
+            }
             const idList=Array.isArray(rawList)?rawList.map(Number).filter(n=>Number.isSafeInteger(n)&&n>0):[];
             if(idList.length){
               visible=await loadVisibleRows(session,context,table,columns,1000,{
                 filters:[{column:'id',operator:'in',values:idList.slice(0,500)}],
                 onlyVirtuals:neededListVirtuals,
               });
+            }
+          }else if(Array.isArray(keys)){
+            const numericIds=keys.map(Number).filter(n=>Number.isSafeInteger(n)&&n>0);
+            if(numericIds.length&&numericIds.length===keys.length){
+              visible=await loadVisibleRows(session,context,table,columns,1000,{
+                filters:[{column:'id',operator:'in',values:numericIds.slice(0,500)}],
+                onlyVirtuals:neededListVirtuals,
+              });
+            }else if(keys.length){
+              visible=await loadVisibleRows(session,context,table,columns,1000,{onlyVirtuals:neededListVirtuals,ascending:true});
             }
           }else{
             visible=await loadVisibleRows(session,context,table,columns,1000,{onlyVirtuals:neededListVirtuals,ascending:true});
@@ -1536,13 +1570,25 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
           };
         });
         return authJsonResponse(request,data,token);
-      }catch(error){return authFailure(error);}
+      }catch(error){
+        if(error instanceof FormulaError)return authFailure(new AuthError(error.message,400));
+        if(!(error instanceof AuthError))console.error('[expression-data] internal error:',error);
+        return authFailure(error);
+      }
     },
 
     async expressionData(request:Request){
       try{
         const isPost=request.method==='POST';
         const {token,url,context}=await resolveContext(request,isPost);
+        const canCacheExpr=!isPost&&!url.searchParams.has('refresh_source');
+        const exprCacheKey=canCacheExpr
+          ? `expr:${context.application.id}:${context.access.owner||context.access.builder?'r:'+(context.access.applicationRole?.name||context.user.role):'u:'+context.user.id}:${url.search}`
+          : '';
+        if(exprCacheKey){
+          const hit=serverCache.dataPages.get(exprCacheKey);
+          if(hit!==undefined)return authJsonResponse(request,hit,token);
+        }
         if(!isPost){
           const table=url.searchParams.get('table');
           const singleSource=url.searchParams.get('source');
@@ -1819,40 +1865,58 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
                   const reqCols=colSet.size?[...colSet]:undefined;
                   const scopedId=refScopeIds[tbl];
                   let data:ExpressionTable;
+                  let partialVirtuals=false;
                   if(scopedId){
                     data=await systemExpressionReader(session,context).readRow(tbl,scopedId,reqCols);
                   }else{
-                    try{
-                      data=await systemExpressionReader(session,context).table(tbl,reqCols);
-                    }catch{
-                      // Fallback when a heavy virtual column across 1,000+ rows exceeds the batch budget:
-                      // load physical columns cleanly and compute requested virtuals for the latest 25 rows.
+                    const requestedVirtuals=tblCols.filter(c=>c.is_virtual&&c.virtual_expr?.trim()&&(!reqCols||reqCols.includes(c.name)));
+                    const hasHeavyVirtual=requestedVirtuals.some(vc=>{
+                      try{
+                        return tableReferences(vc.virtual_expr!,false).length>0||relatedReferences(vc.virtual_expr!).length>0||referencePaths(vc.virtual_expr!).length>0;
+                      }catch{return false;}
+                    });
+                    let skipFullVirtualScan=false;
+                    if(hasHeavyVirtual&&!isSystemFormulaTable(tbl)){
+                      const cnt=Number((await session.execute({kind:'countRows',table:'t_'+tbl})).rows[0]?.count??0);
+                      if(cnt>200)skipFullVirtualScan=true;
+                    }
+                    const runPartialVirtualFallback=async()=>{
+                      partialVirtuals=true;
                       const physSet=new Set(tblCols.filter(c=>!c.is_virtual).map(c=>c.name));
                       const physReq=reqCols?reqCols.filter(c=>c==='id'||physSet.has(c)):[];
-                      data=await systemExpressionReader(session,context).table(tbl,physReq.length?physReq:['id']);
-                      const missingVirtuals=tblCols.filter(c=>c.is_virtual&&c.virtual_expr?.trim()&&(!reqCols||reqCols.includes(c.name)));
-                      if(missingVirtuals.length){
+                      const baseData=await systemExpressionReader(session,context).table(tbl,physReq.length?physReq:['id']);
+                      if(requestedVirtuals.length){
                         const evalOpts=await expressionEvalOptions(session,context,tbl,tblCols);
-                        const recentStart=Math.max(0,data.rows.length-25);
-                        for(let i=0;i<data.rows.length;i++){
-                          const r=data.rows[i];
+                        const recentStart=Math.max(0,baseData.rows.length-25);
+                        for(let i=0;i<baseData.rows.length;i++){
+                          const r=baseData.rows[i];
                           if(i<recentStart){
-                            for(const vc of missingVirtuals)r[vc.name]=['list','enumlist'].includes(vc.type)?[]:null;
+                            for(const vc of requestedVirtuals)r[vc.name]=['list','enumlist'].includes(vc.type)?[]:null;
                           }else{
                             const rowReader=systemExpressionReader(session,context);
-                            for(const vc of missingVirtuals){
+                            for(const vc of requestedVirtuals){
                               try{r[vc.name]=normalizeValue(vc,await evaluateAsyncExpression(vc.virtual_expr!,r,rowReader,evalOpts));}
                               catch{r[vc.name]=['list','enumlist'].includes(vc.type)?[]:null;}
                             }
                           }
                         }
-                        data={...data,columns:[...new Set([...data.columns,...missingVirtuals.map(c=>c.name)])]};
+                        return {...baseData,columns:[...new Set([...baseData.columns,...requestedVirtuals.map(c=>c.name)])]};
+                      }
+                      return baseData;
+                    };
+                    if(skipFullVirtualScan){
+                      data=await runPartialVirtualFallback();
+                    }else{
+                      try{
+                        data=await systemExpressionReader(session,context).table(tbl,reqCols);
+                      }catch{
+                        data=await runPartialVirtualFallback();
                       }
                     }
                   }
                   const imgCol=labelImageColumn(tblCols);
                   const labelImages=imgCol?Object.fromEntries(data.rows.filter(r=>r[data.key]!=null&&typeof r[imgCol]==='string'&&r[imgCol]).map(r=>[String(r[data.key]),String(r[imgCol])])):{};
-                  snapshot[tbl]={...data,labelImages,refs:refTablesOf(tblCols),relatedRefs:refTablesOf(tblCols)};
+                  snapshot[tbl]={...data,labelImages,refs:refTablesOf(tblCols),relatedRefs:refTablesOf(tblCols),...(partialVirtuals?{partialVirtuals:true}:{})};
                   for(const c of tblCols){
                     if(c.is_virtual&&c.virtual_expr?.trim()&&data.columns.includes(c.name)){
                       try{
@@ -1868,6 +1932,15 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
               }
             }
 
+            if(exprCacheKey){
+              const depTags=new Set<string>(table?[`tbl:${table}`]:[]);
+              for(const t of loadedTables)depTags.add(`tbl:${t}`);
+              for(const t of relatedTables.keys())depTags.add(`tbl:${t}`);
+              for(const t of Object.keys(snapshot)){
+                if(IDENT.test(t))depTags.add(`tbl:${t}`);
+              }
+              serverCache.dataPages.set(exprCacheKey,snapshot,60_000,[...depTags]);
+            }
             return snapshot;
           });
           return authJsonResponse(request,data,token);
@@ -1885,6 +1958,13 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
         const sampleRefs=body.sampleRefs&&typeof body.sampleRefs==='object'&&!Array.isArray(body.sampleRefs)?body.sampleRefs as Record<string,unknown>:undefined;
         if(rawColumns.length>200)throw new AuthError('ข้อมูลทดสอบสูตรไม่ถูกต้อง',400);
         if(rowId!==undefined&&(!Number.isSafeInteger(rowId)||rowId<1))throw new AuthError('รหัสแถวที่ใช้ทดสอบต้องเป็นจำนวนเต็มบวก',400);
+        if(source.trim()){
+          try{parseExpression(source);}
+          catch(err){
+            if(err instanceof FormulaError)throw new AuthError(err.message,400);
+            throw err;
+          }
+        }
 
         const started=performance.now();
         const metrics=readMetrics();
@@ -2086,7 +2166,11 @@ export function createSystemLegacyDataHttp(database:UniversalDatabase){
           ?{data:snapshot.out,performance:{...metrics,loadMs:performance.now()-started},...(snapshot.hasEvaluatedValue?{ok:true,value:snapshot.evaluatedValue}:{})}
           :(snapshot.hasEvaluatedValue?{...snapshot.out,ok:true,value:snapshot.evaluatedValue}:snapshot.out);
         return authJsonResponse(request,payload,token);
-      }catch(error){return authFailure(error);}
+      }catch(error){
+        if(error instanceof FormulaError)return authFailure(new AuthError(error.message,400));
+        if(!(error instanceof AuthError))console.error('[expression-data] internal error:',error);
+        return authFailure(error);
+      }
     },
   };
 }

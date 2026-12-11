@@ -1,6 +1,7 @@
 import { ICON_CATALOG, type IconName } from "./icons";
 import type { ViewDisplay } from "./view-display";
 export const VIEW_KINDS = [["custom", "กำหนดเอง"], ["table", "ตาราง"], ["list", "รายการ"], ["kanban", "คัมบัง"], ["gallery", "แกลเลอรี"], ["timeline", "ไทม์ไลน์"], ["pivot", "ตารางสรุป"], ["detail", "รายละเอียด"], ["form", "ฟอร์ม"], ["map","แผนที่"], ["chart","กราฟ"], ["calendar","ปฏิทิน"], ["dashboard","แดชบอร์ด"]] as const;
+export const INLINE_VIEW_KINDS = ["list", "table", "gallery", "chart", "kanban", "pivot", "map", "timeline"] as const;
 export const VIEW_POSITIONS = [["primary", "Primary Navigation", "แถบนำทางหลัก"], ["menu", "Menu Navigation", "เมนูของแอป"], ["ref", "Reference View", "ใช้เปิดรายละเอียดหรือฟอร์ม ไม่แสดงในเมนู"], ["inline", "Inline Views", "แสดงรายการ Related ภายในรายละเอียดของตารางอ้างอิง"]] as const;
 export const VIEW_ICONS = ICON_CATALOG.map(i => [i.name as IconName, i.label] as const);
 export function viewIcon(view: { icon?: string; show_if?: string; kind: string }) { return VIEW_ICONS.find(([icon]) => icon === view.icon)?.[0] || (view.kind === "map" ? "map" : view.kind === "chart" ? "chart-bar" : view.kind === "calendar" ? "calendar" : view.kind === "timeline" ? "clock" : view.kind === "gallery" ? "image" : view.kind === "pivot" ? "table" : view.kind === "kanban" ? "folder" : ["dashboard","custom"].includes(view.kind) ? "grid" : view.kind === "table" ? "table" : view.kind === "form" ? "edit" : view.kind === "detail" ? "eye" : "list"); }

@@ -18,12 +18,6 @@ const limitError=()=>new AuthError('รายการที่เกี่ย�
 
 async function deletionTable(session:DatabaseSession,context:ManagedRuntimeContext,table:string){
   const {columns}=await systemManagedTableColumns(session,context.application.id,table);
-  const shared=(await session.execute({
-    kind:'select',table:'_application_datasets',columns:['app_id'],
-    filters:[eq('table_name',table),{column:'app_id',operator:'ne',value:context.application.id}],limit:1,
-  })).rows.length;
-  if(shared)throw unsupported();
-
   const links=(await session.execute({
     kind:'select',table:'_columns',columns:['table_name','name','type','is_part_of','ref_delete_cascade'],
     filters:[eq('ref_table',table),eq('is_virtual',0)],anyOf:[[eq('type','ref')],[eq('type','list')]],
@@ -126,10 +120,16 @@ export async function deleteManagedTableRow(
   for(const item of order){
     const columns=tables.get(item.table)!.columns;
     for(const column of columns){
-      if(column.is_virtual||!(column.is_part_of||column.related_required)||item.current.row[column.name]==null)continue;
+      if(column.is_virtual||!column.related_required||item.current.row[column.name]==null)continue;
       const parentId=Number(item.current.row[column.name]);
       if(options.allowParentPart&&column.ref_table===options.allowParentPart.table&&parentId===options.allowParentPart.id)continue;
-      if(!column.ref_table||!planned.has(relatedKey(column.ref_table,parentId)))throw unsupported();
+      if(column.ref_table&&planned.has(relatedKey(column.ref_table,parentId)))continue;
+      const siblings=(await session.execute({
+        kind:'select',table:'t_'+item.table,columns:['id'],textColumns:['id'],
+        filters:[eq(column.name,parentId)],limit:MAX_DELETE_ROWS+1,
+      })).rows;
+      const remaining=siblings.some(s=>!planned.has(relatedKey(item.table,Number(s.id))));
+      if(!remaining)throw new AuthError('ลบไม่ได้ เนื่องจากรายการแม่ต้องมีรายการลูกอย่างน้อย 1 รายการ',409);
     }
   }
   const version=createHash('sha256').update(JSON.stringify(order.map(item=>[item.table,item.id,item.current.version]))).digest('hex');

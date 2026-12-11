@@ -317,17 +317,33 @@ export function createSystemPlatformHttp(database:UniversalDatabase,backupConfig
             if(!target)throw new AuthError('ไม่พบแอปปลายทาง',404);
             const r=(body.rights&&typeof body.rights==='object'&&!Array.isArray(body.rights)?body.rights:{}) as Record<string,unknown>;
             const canRead=r.read!==undefined?(r.read?1:0):1;
+            const canCreate=canRead&&((r.create??body.can_create)?1:0);
+            const canUpdate=canRead&&((r.update??body.can_update)?1:0);
+            const canDelete=canRead&&((r.delete??body.can_delete)?1:0);
             await session.execute({kind:'delete',table:'_table_shares',filters:[eq('table_name',tableName),eq('target_app_id',targetApp)]});
             if(canRead){
               await session.execute({
                 kind:'insert',table:'_table_shares',
                 values:{
                   table_name:tableName,target_app_id:targetApp,
-                  can_read:1,
-                  can_create:(r.create??body.can_create)?1:0,
-                  can_update:(r.update??body.can_update)?1:0,
-                  can_delete:(r.delete??body.can_delete)?1:0,
+                  can_read:1,can_create:canCreate,can_update:canUpdate,can_delete:canDelete,
                 },
+              });
+              const existingDataset=(await session.execute({
+                kind:'select',table:'_application_datasets',columns:['table_name'],
+                filters:[eq('app_id',targetApp),eq('table_name',tableName)],limit:1,
+              })).rows[0];
+              if(existingDataset){
+                await session.execute({
+                  kind:'update',table:'_application_datasets',
+                  values:{can_read:1,can_create:canCreate,can_update:canUpdate,can_delete:canDelete},
+                  filters:[eq('app_id',targetApp),eq('table_name',tableName)],
+                });
+              }
+            }else{
+              await session.execute({
+                kind:'delete',table:'_application_datasets',
+                filters:[eq('app_id',targetApp),eq('table_name',tableName)],
               });
             }
             return {ok:true,table:tableName,target_app_id:targetApp};
@@ -352,6 +368,7 @@ export function createSystemPlatformHttp(database:UniversalDatabase,backupConfig
           if(op==='disconnect'){
             const targetApp=typeof body.target_app_id==='string'&&body.target_app_id.trim()?body.target_app_id.trim():application.id;
             await session.execute({kind:'delete',table:'_table_shares',filters:[eq('table_name',tableName),eq('target_app_id',targetApp)]});
+            await session.execute({kind:'delete',table:'_application_datasets',filters:[eq('app_id',targetApp),eq('table_name',tableName)]});
             await session.execute({kind:'delete',table:applicationTable(targetApp,'_table_overlays'),filters:[eq('table_name',tableName)]});
             return {ok:true,table:tableName,target_app_id:targetApp};
           }

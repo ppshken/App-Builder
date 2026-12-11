@@ -17,6 +17,8 @@ type Props = {
   dataRevision?: number;
   realtimeActive?: boolean;
   dashboardSearch?: string;
+  initialValues?: Record<string, unknown>;
+  onReturn?: (message?: string) => void;
   onReady?: () => void;
 };
 
@@ -35,11 +37,15 @@ export default function RuntimePivot({
   dataRevision = 0,
   realtimeActive = true,
   dashboardSearch,
+  initialValues,
+  onReturn,
   onReady,
 }: Props) {
   const { application } = useAuth();
   const { settings } = useAppSettings();
   const realtimeRevision = useRealtimeRevision(table, realtimeActive);
+  const requestedRelated = runtimeView?.position === "inline" ? (initialValues?.__related_scope as { owner?: string; id?: number; column?: string } | undefined) : undefined;
+  const relatedScope = requestedRelated && typeof requestedRelated.owner === "string" && /^[a-z][a-z0-9_]{0,40}$/.test(requestedRelated.owner) && typeof requestedRelated.column === "string" && /^[a-z][a-z0-9_]{0,40}$/.test(requestedRelated.column) && Number.isSafeInteger(requestedRelated.id) && requestedRelated.id! > 0 ? requestedRelated : undefined;
 
   const d = useMemo(
     () => displaySettings(runtimeView?.display, settings.display_defaults.pivot),
@@ -60,6 +66,7 @@ export default function RuntimePivot({
     const hdrs: Record<string, string> = { "x-nocode-app": application, "x-nocode-route-app": application };
     const p = new URLSearchParams({ page: "1", page_size: "1000" });
     if (runtimeView?.slice_name) p.set("slice", runtimeView.slice_name);
+    if (relatedScope) p.set("filters", JSON.stringify([{ column: relatedScope.column!, op: "eq", value: String(relatedScope.id) }]));
     if (previewEmail) p.set("as", previewEmail);
     if (application && application !== "default") p.set("app", application);
 
@@ -103,7 +110,7 @@ export default function RuntimePivot({
       active = false;
       controller.abort();
     };
-  }, [table, runtimeView?.slice_name, previewEmail, application, dataRevision, realtimeRevision]);
+  }, [table, runtimeView?.slice_name, relatedScope?.column, relatedScope?.id, previewEmail, application, dataRevision, realtimeRevision]);
 
   const rowKey = d.pivot_row || "";
   const colKey = d.pivot_col || "";
@@ -199,6 +206,17 @@ export default function RuntimePivot({
 
   return (
     <div className="runtime-content runtime-kind-pivot">
+      {relatedScope && (
+        <div className="related-inline-page-header">
+          <button type="button" className="icon-button" aria-label="กลับหน้ารายละเอียด" onClick={() => (onReturn ? onReturn() : history.back())}>
+            <Icon name="back" />
+          </button>
+          <div>
+            <h2>{runtimeView?.label}</h2>
+            <p className="hint">รายการที่อ้างอิงกับข้อมูลที่เลือก</p>
+          </div>
+        </div>
+      )}
       <div>
         <section className="panel data-panel" aria-label={runtimeView?.label || "ตารางสรุปยอด"}>
           <div className="runtime-search-controls">

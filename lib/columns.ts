@@ -338,3 +338,110 @@ export function applyFormEditResets(cols:Column[],original:Record<string,unknown
   const snapshot=applyEditResets(cols,original,transition.row,now,email,context);
   return {row:snapshot.row,reset:new Set([...transition.reset,...snapshot.reset])};
 }
+
+/**
+ * Detects circular dependencies among virtual column formulas, both within the same table
+ * (`[a] -> [b] -> [a]`) and across tables via Ref dereference (`[ref].[v]`) or table references (`other[v]`).
+ * Throws an Error listing all columns in the detected cycle.
+ */
+export async function assertNoVirtualFormulaCycle(
+  tableName: string,
+  cols: Column[],
+  loadTableColumns?: (otherTable: string) => Promise<Column[] | null | undefined>,
+): Promise<void> {
+  const schemaCache = new Map<string, Column[]>();
+  schemaCache.set(tableName, cols);
+
+  const getCols = async (tbl: string): Promise<Column[]> => {
+    if (schemaCache.has(tbl)) return schemaCache.get(tbl)!;
+    if (!loadTableColumns) return [];
+    const loaded = (await loadTableColumns(tbl)) || [];
+    schemaCache.set(tbl, loaded);
+    return loaded;
+  };
+
+  const state = new Map<string, 1 | 2>(); // 1 = visiting, 2 = visited
+  const stack: { table: string; column: string }[] = [];
+
+  const dfs = async (tbl: string, colName: string): Promise<void> => {
+    const key = `${tbl}.${colName}`;
+    const current = state.get(key);
+    if (current === 2) return;
+    if (current === 1) {
+      const idx = stack.findIndex(item => item.table === tbl && item.column === colName);
+      const cycle = [...stack.slice(Math.max(0, idx)), { table: tbl, column: colName }];
+      const crossTable = new Set(cycle.map(item => item.table)).size > 1;
+      const chain = cycle.map(item => (crossTable ? `${item.table}.${item.column}` : item.column)).join(' → ');
+      throw new Error(
+        crossTable
+          ? `พบสูตรคอลัมน์คำนวณอ้างอิงวนซ้ำข้ามตาราง (Circular Dependency): ${chain}`
+          : `พบสูตรคอลัมน์คำนวณอ้างอิงวนซ้ำ (Circular Dependency): ${chain}`
+      );
+    }
+
+    const tblCols = await getCols(tbl);
+    const col = tblCols.find(c => c.name === colName);
+    if (!col || !col.is_virtual || !col.virtual_expr?.trim()) {
+      state.set(key, 2);
+      return;
+    }
+
+    state.set(key, 1);
+    stack.push({ table: tbl, column: colName });
+
+    try {
+      const expr = col.virtual_expr;
+      const deps: { table: string; column: string }[] = [];
+      const seenEdge = new Set<string>();
+      const pushDep = (t: string, c: string) => {
+        const k = `${t}.${c}`;
+        if (!seenEdge.has(k)) {
+          seenEdge.add(k);
+          deps.push({ table: t, column: c });
+        }
+      };
+
+      // 1) Same-table references `[col]`
+      for (const refName of references(expr)) {
+        if (tblCols.some(c => c.name === refName && c.is_virtual)) {
+          pushDep(tbl, refName);
+        }
+      }
+
+      // 2) Ref dereferences `[ref_col].[target_col]`
+      for (const path of referencePaths(expr)) {
+        const sourceTbl = path.table || tbl;
+        const sourceCols = await getCols(sourceTbl);
+        const refCol = sourceCols.find(c => c.name === path.column && c.type === 'ref' && c.ref_table);
+        if (refCol?.ref_table) {
+          const targetCols = await getCols(refCol.ref_table);
+          if (targetCols.some(c => c.name === path.property && c.is_virtual)) {
+            pushDep(refCol.ref_table, path.property);
+          }
+        }
+      }
+
+      // 3) Cross-table references `other_table[target_col]` and `[Related ...]`
+      for (const tref of tableReferences(expr, true)) {
+        if (!tref.table || !tref.column) continue;
+        const targetCols = await getCols(tref.table);
+        if (targetCols.some(c => c.name === tref.column && c.is_virtual)) {
+          pushDep(tref.table, tref.column);
+        }
+      }
+
+      for (const dep of deps) {
+        await dfs(dep.table, dep.column);
+      }
+    } finally {
+      stack.pop();
+      state.set(key, 2);
+    }
+  };
+
+  for (const c of cols) {
+    if (c.is_virtual && c.virtual_expr?.trim()) {
+      await dfs(tableName, c.name);
+    }
+  }
+}

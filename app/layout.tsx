@@ -1,6 +1,6 @@
 import {developmentAccess} from '@/lib/development-workspace';
 import {draftManifest,isDevelopmentDraft} from '@/lib/releases';
-import {STANDARD_SETTINGS,usesStandardTheme} from "@/lib/standard-theme";
+import {BUILDER_THEME_COOKIE,normalizeBuilderMode,STANDARD_SETTINGS,usesBuilderDarkMode,usesStandardTheme} from "@/lib/standard-theme";
 import {pwaBrand} from '@/lib/pwa-server';
 import {pwaBase} from '@/lib/pwa';
 import {applicationCookie,withApplication} from '@/lib/application-context';
@@ -58,7 +58,9 @@ export default async function Root({ children }: { children: React.ReactNode }) 
   const scoped=<T,>(work:()=>T)=>application?withApplication(application,work):work();
   let settings=runtime?await readSystemAppSettings(runtime.database,application?.id||'default',!user||!application):scoped(()=>readAppSettings(!user||!application));if(pwa&&!user){const brand=await pwaBrand(pwa);if(brand)settings={...settings,name:brand.name,icon_image:pwaBase(pwa)+"icon/192"};}const draftId=runtime||pwa?undefined:requestCookies.get(DRAFT_COOKIE)?.value;
   if(draftId&&user&&access.builder&&page!=="/login"&&page!=="/releases"){try{const draft=scoped(()=>openDraft(draftId,user.id));try{const manifest=scoped(()=>draftManifest(draftId,user.id));if(isDevelopmentDraft(manifest)&&application){const development=developmentAccess(draft,application,access);application=development.application;access=development.access;}settings=scoped(()=>withDatabase(draft,()=>readAppSettings()));}finally{draft.close();}}catch{}}
-  const appearance=usesStandardTheme(page)?STANDARD_SETTINGS:settings;
+  const builderMode=normalizeBuilderMode(requestCookies.get(BUILDER_THEME_COOKIE)?.value);
+  const isBuilder=usesBuilderDarkMode(page);
+  const appearance=usesStandardTheme(page)?(isBuilder?{...STANDARD_SETTINGS,mode:builderMode}:STANDARD_SETTINGS):settings;
   const dark=appearance.mode==="dark",colors=themeColors(appearance,dark);
   const style={"--accent":colors.accent,"--accent-soft":colors.soft,"--brand-color":colors.button,"--brand-contrast":colors.buttonText,"--app-font-family":fontFamily(page==="/login"||page==="/apps"||page==="/"?"noto-sans-thai":appearance.font),"--app-font-weight":String(appearance.font_weight),"--font-scale":String(appearance.font_size/14)} as CSSProperties;
   const palettes=JSON.stringify({light:themeColors(appearance,false),dark:themeColors(appearance,true)}).replace(/</g,"\\u003c");
@@ -71,7 +73,7 @@ export default async function Root({ children }: { children: React.ReactNode }) 
     :{};
   return (
     <html lang="th" data-mode={dark?"dark":"light"} style={style} suppressHydrationWarning><head>{appearance.mode==="auto"&&<script dangerouslySetInnerHTML={{__html:bootstrap}}/>}</head><body>
-      <AuthProvider initialApplication={application?.id||'default'} initialWorkspace={access.builder?(draftId||"live"):"live"} user={plainUser} needsSetup={needsSetup} access={plainAccess} expressionUser={formulaUser}><RealtimeSync/><AppSettingsProvider initialSettings={plainSettings}><ImagePreviewProvider><AppShell>{children}</AppShell></ImagePreviewProvider></AppSettingsProvider></AuthProvider>
+      <AuthProvider initialApplication={application?.id||'default'} initialWorkspace={access.builder?(draftId||"live"):"live"} user={plainUser} needsSetup={needsSetup} access={plainAccess} expressionUser={formulaUser}><RealtimeSync/><AppSettingsProvider initialSettings={plainSettings} initialBuilderMode={builderMode}><ImagePreviewProvider><AppShell>{children}</AppShell></ImagePreviewProvider></AppSettingsProvider></AuthProvider>
     </body></html>
   );
 }

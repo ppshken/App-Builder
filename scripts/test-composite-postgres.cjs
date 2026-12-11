@@ -64,6 +64,19 @@ async function run(){
     }
     const post=(url,data,status=201)=>call(url,{method:'POST',data,status});
     await post('/api/auth/setup',{name:'เจ้าของแอปทดสอบ',username:'composite_owner',password:randomBytes(18).toString('hex')},200);
+    if(process.argv.includes('--functional')){
+      const database=new (require('pg').Client)({host:'127.0.0.1',port:dbPort,database:'composite',user:'postgres',password,ssl:{ca}});
+      await database.connect();
+      try{
+        const selected=process.argv.filter(arg=>/^TC-[0-9]{3}$/.test(arg));
+        const results=await require('./functional-builder-cases.cjs')({call,post,base,database,
+          selectApp:id=>{appId=id;},cookies:()=>session+'; nocode_app='+appId,selected:selected.length?selected:null});
+        if(process.env.BUILDER_QA_RESULTS)fs.writeFileSync(process.env.BUILDER_QA_RESULTS,JSON.stringify(results,null,2)+'\n');
+        console.log('BUILDER_FUNCTIONAL_RESULTS '+JSON.stringify(results));
+        if(results.cases.some(row=>row.status==='FAIL'))process.exitCode=1;
+        return;
+      }finally{await database.end();}
+    }
     const app=await post('/api/applications',{label:'ศูนย์แจ้งซ่อมจำลอง'});
     appId=app.id;
     const table=(name,columns)=>post('/api/tables',{name,label:name,columns});
