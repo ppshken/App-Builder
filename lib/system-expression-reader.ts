@@ -204,7 +204,8 @@ export function systemExpressionReader(session:DatabaseSession,context:ManagedRu
     if(!IDENT.test(name)||!tableAccess(context.access,name).read)throw new AuthError('ไม่มีสิทธิ์อ่านตารางในสูตร',403);
     const columns=cached?cached.allColumns:await cachedColumns(name);
     const physical=columns.filter(column=>!column.is_virtual);
-    if(requested?.some(field=>field!=='id'&&!columns.some(column=>column.name===field)))throw new AuthError('คอลัมน์ในสูตรยังไม่รองรับหรือไม่พบในตาราง',409);
+    const missingField=requested?.find(field=>field!=='id'&&!columns.some(column=>column.name===field));
+    if(missingField)throw new AuthError(`คอลัมน์ในสูตรยังไม่รองรับหรือไม่พบในตาราง ([${missingField}] ใน ${name})`,409);
     const needed=new Set(requested??columns.map(column=>column.name));
     const sorted:typeof columns=[];
     const visiting=new Set<string>(),done=new Set<string>();
