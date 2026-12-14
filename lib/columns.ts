@@ -13,11 +13,13 @@ export const SQLTYPE: Record<string, string> = { user:"INTEGER",price:"REAL",per
 export const UNIQUE_TYPES = ["user","price","percent","rating","time","phone","email","url","text","longtext","number","decimal","date","datetime","image","yesno","enum","ref"];
 export const FORMULA_FIELDS = ["virtual_expr", "default_expr", "show_if", "valid_if", "required_if", "editable_if"] as const;
 export type FormulaField = typeof FORMULA_FIELDS[number];
+export type InputMode = "dropdown" | "button" | "chips" | "segmented" | "stack";
+export const INPUT_MODES: readonly InputMode[] = ["dropdown", "button", "chips", "segmented", "stack"];
 export type Column = {
   table_name?: string;
   auto_number?:AutoNumberConfig|null;
   invalid_value_error?:string|null;
-  name: string; label: string; type: string; input_mode?: "button" | "dropdown" | null; button_limit?: number | null; reset_on_edit?:number|boolean; reset_columns?:string[]; max_length?:number; gps_auto?:number|boolean; image_path?:string|null; file_path?:string|null; options?: string | null; ref_table?: string | null;
+  name: string; label: string; type: string; input_mode?: InputMode | null; button_limit?: number | null; reset_on_edit?:number|boolean; reset_columns?:string[]; max_length?:number; gps_auto?:number|boolean; image_path?:string|null; file_path?:string|null; options?: string | null; ref_table?: string | null;
   scan_enabled?:number|boolean;related_required?:number|boolean;ref_delete_cascade?:number|boolean;ref_allow_add?:number|boolean;is_part_of?:number|boolean;part_show_if?:string|null;part_add_if?:string|null;part_valid_if?:string|null;part_invalid_value_error?:string|null; required?: number | boolean; pos?: number; is_virtual?: number | boolean; is_key?: number | boolean; is_label?: number | boolean; list_limit?: number; is_unique?: number | boolean; is_editable?: number | boolean;
 } & Partial<Record<FormulaField, string | null>>;
 export const FORMULA_LABELS: Record<FormulaField, string> = {

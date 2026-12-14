@@ -1,12 +1,14 @@
 "use client";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { menuViewGroups, viewIcon, type AppView } from "@/lib/views";
+import type { IconName } from "@/lib/icons";
 import Icon from "./Icon";
 
 type TopMenuProps = {
   views: AppView[];
   activeName: string;
   badgeCount: (v: AppView) => number | null;
+  groupIcons?: Record<string, string>;
   onSelect: (v: AppView) => void;
 };
 
@@ -14,7 +16,7 @@ type TopEntry =
   | { kind: "view"; key: string; view: AppView }
   | { kind: "group"; key: string; name: string; views: AppView[] };
 
-export default function DesktopTopMenu({ views, activeName, badgeCount, onSelect }: TopMenuProps) {
+export default function DesktopTopMenu({ views, activeName, badgeCount, groupIcons, onSelect }: TopMenuProps) {
   const [openKey, setOpenKey] = useState<string>("");
   const [visibleCount, setVisibleCount] = useState<number>(999);
   const navRef = useRef<HTMLElement>(null);
@@ -124,6 +126,7 @@ export default function DesktopTopMenu({ views, activeName, badgeCount, onSelect
     const isOpen = !forMeasure && openKey === entry.key;
     const hasActive = !forMeasure && entry.views.some((x) => x.name === activeName);
     const groupBadgeSum = entry.views.reduce((sum, x) => sum + (badgeCount(x) || 0), 0);
+    const groupIcon = groupIcons?.[entry.name] as IconName | undefined;
 
     return (
       <div key={entry.key} className={`desktop-top-group ${isOpen ? "is-open" : ""}`}>
@@ -136,6 +139,7 @@ export default function DesktopTopMenu({ views, activeName, badgeCount, onSelect
           tabIndex={forMeasure ? -1 : undefined}
           onClick={forMeasure ? undefined : () => setOpenKey((prev) => (prev === entry.key ? "" : entry.key))}
         >
+          {groupIcon && <Icon name={groupIcon} width="15" height="15" />}
           <span>{entry.name}</span>
           {groupBadgeSum > 0 && (
             <span className="desktop-top-badge badge-tone-neutral">

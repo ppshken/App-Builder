@@ -26,12 +26,20 @@ import DesignerPreview from "@/app/components/DesignerPreview";
 import Icon, { IconName } from "@/app/components/Icon";
 import type { Slice } from "@/lib/automation";
 import { useAuth } from "@/app/components/AuthProvider";
+import { useAppSettings, settingsChanged } from "@/app/components/AppSettingsProvider";
 import { aiViewDraft } from "@/lib/ai-view-draft";
 import PublicFormManager from "@/app/components/PublicFormManager";
 type Table = { name: string; label: string; columns: Column[]; related?: RelatedList[] };
 const kindIcon = (kind: string): IconName => kind === "map" ? "map" : kind === "chart" ? "chart-bar" : kind === "calendar" ? "calendar" : kind === "timeline" ? "clock" : kind === "gallery" ? "image" : kind === "pivot" ? "table" : kind === "kanban" ? "folder" : ["dashboard","custom"].includes(kind) ? "grid" : kind === "table" ? "table" : kind === "form" ? "edit" : kind === "detail" ? "eye" : "list";
 export default function ViewsPage() {
   const { workspace } = useAuth();
+  const { settings: appSettings } = useAppSettings();
+  const [groupMenuTarget, setGroupMenuTarget] = useState<string | null>(null);
+  const [groupRenameMode, setGroupRenameMode] = useState(false);
+  const [groupRenameValue, setGroupRenameValue] = useState("");
+  const [groupIconTarget, setGroupIconTarget] = useState<string | null>(null);
+  const [groupIconSaving, setGroupIconSaving] = useState(false);
+  const [menuSubgroupsOpen, setMenuSubgroupsOpen] = useState<Record<string, boolean>>({});
   const [ordering,setOrdering]=useState<string|null>(null);
   const [publicFormsOpen,setPublicFormsOpen]=useState(false);
   const [designing,setDesigning]=useState(false),[customPreviewRequest,setCustomPreviewRequest]=useState(0);
@@ -113,11 +121,101 @@ export default function ViewsPage() {
   return <div className="view-designer">
     {publicFormsOpen&&<PublicFormManager tables={tables} onClose={()=>setPublicFormsOpen(false)}/>}
     {ordering&&<MenuOrderDialog position={ordering} views={views} onClose={()=>setOrdering(null)} onSaved={async()=>{const all=await load();const saved=all.find(v=>v.name===draft?.name);if(saved){setDraft(saved);setOriginal(JSON.stringify(saved));}setRevision(n=>n+1);setNotice("บันทึกลำดับเมนูแล้ว");}}/>}
+    {groupMenuTarget!==null&&<ConfirmDialog titleId="group-menu-dialog-title" busy={groupIconSaving} onCancel={()=>{setGroupMenuTarget(null);setGroupRenameMode(false);}}>
+      <div className="designer-group-modal-head">
+        <h2 id="group-menu-dialog-title">{groupRenameMode?`เปลี่ยนชื่อกรุ๊ป · ${groupMenuTarget}`:`จัดการกรุ๊ป · ${groupMenuTarget}`}</h2>
+        <button type="button" className="icon-button" aria-label="ปิดหน้าต่าง" title="ปิด" disabled={groupIconSaving} onClick={()=>{setGroupMenuTarget(null);setGroupRenameMode(false);}}><Icon name="close" width="16" height="16"/></button>
+      </div>
+      {!groupRenameMode?(
+        <div className="designer-group-action-list">
+          <button type="button" className="designer-group-action-item" disabled={groupIconSaving} onClick={()=>{const name=groupMenuTarget;setGroupMenuTarget(null);setGroupIconTarget(name);}}>
+            <Icon name={(appSettings.navigation.menu_group_icons?.[groupMenuTarget] as IconName)||"folder"} width="18" height="18"/>
+            <span><strong>เปลี่ยนไอคอน</strong><small>เลือกไอคอนแสดงหน้าชื่อกรุ๊ปบนเมนู</small></span>
+          </button>
+          <button type="button" className="designer-group-action-item" disabled={groupIconSaving} onClick={()=>{setGroupRenameValue(groupMenuTarget);setGroupRenameMode(true);}}>
+            <Icon name="edit" width="18" height="18"/>
+            <span><strong>เปลี่ยนชื่อกรุ๊ป</strong><small>อัปเดตชื่อกรุ๊ปในทุก View ที่ผูกกับกรุ๊ปนี้</small></span>
+          </button>
+        </div>
+      ):(
+        <div className="designer-group-rename-form">
+          <label className="field">
+            <span>ชื่อกรุ๊ปใหม่</span>
+            <input autoFocus maxLength={100} disabled={groupIconSaving} value={groupRenameValue} placeholder="เช่น ข้อมูลการตรวจ" onChange={e=>setGroupRenameValue(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!groupIconSaving&&groupRenameValue.trim()&&groupRenameValue.trim()!==groupMenuTarget){(e.currentTarget.closest(".designer-group-rename-form")?.querySelector<HTMLButtonElement>("button.primary"))?.click();}}}/>
+          </label>
+          <div className="row">
+            <button type="button" disabled={groupIconSaving} onClick={()=>setGroupRenameMode(false)}>ย้อนกลับ</button>
+            <button type="button" className="primary" disabled={groupIconSaving||!groupRenameValue.trim()||groupRenameValue.trim()===groupMenuTarget} onClick={async()=>{
+              const oldName=groupMenuTarget,newName=groupRenameValue.trim();
+              if(!newName||newName===oldName)return;
+              setGroupIconSaving(true);setErr("");
+              try{
+                const affected=views.filter(v=>v.position==="menu"&&(v.menu_group||"").trim()===oldName);
+                for(const v of affected){
+                  const r=await fetch("/api/views",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({...v,menu_group:newName})});
+                  const j=await r.json();
+                  if(!r.ok)throw Error(j.error||`เปลี่ยนชื่อกรุ๊ปใน View ${v.label} ไม่สำเร็จ`);
+                }
+                const oldIcon=appSettings.navigation.menu_group_icons?.[oldName];
+                if(oldIcon){
+                  const curRes=await fetch("/api/settings",{cache:"no-store"});
+                  const cur=await curRes.json();
+                  if(curRes.ok){
+                    const nextIcons={...(cur.navigation?.menu_group_icons||{})};
+                    delete nextIcons[oldName];
+                    nextIcons[newName]=oldIcon;
+                    await fetch("/api/settings",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({...cur,navigation:{...cur.navigation,menu_group_icons:nextIcons}})});
+                    settingsChanged();
+                  }
+                }
+                const all=await load();
+                if(draft&&draft.position==="menu"&&(draft.menu_group||"").trim()===oldName){
+                  const updated=all.find(v=>v.name===draft.name);
+                  if(updated){setDraft(updated);setOriginal(JSON.stringify(updated));}
+                }
+                setRevision(n=>n+1);
+                setNotice(`เปลี่ยนชื่อกรุ๊ปเป็น "${newName}" แล้ว (${affected.length} เมนู)`);
+                setGroupMenuTarget(null);setGroupRenameMode(false);
+              }catch(e){setErr((e as Error).message);}
+              finally{setGroupIconSaving(false);}
+            }}>{groupIconSaving?"กำลังบันทึก…":"บันทึก"}</button>
+          </div>
+        </div>
+      )}
+    </ConfirmDialog>}
+    {groupIconTarget!==null&&<EditorDialog title={`ไอคอนกรุ๊ปเมนู · ${groupIconTarget}`} subtitle="แสดงหน้าชื่อกรุ๊ปบนแถบเมนูและ Header บนเดสก์ท็อป" onClose={()=>{if(!groupIconSaving)setGroupIconTarget(null);}} className="icon-picker-fullscreen">
+      <IconPicker
+        fullscreen
+        value={appSettings.navigation.menu_group_icons?.[groupIconTarget] || ""}
+        automatic="folder"
+        disabled={groupIconSaving}
+        onChange={async icon=>{
+          setGroupIconSaving(true);
+          setErr("");
+          try{
+            const curRes=await fetch("/api/settings",{cache:"no-store"});
+            const cur=await curRes.json();
+            if(!curRes.ok)throw Error(cur.error||"โหลดการตั้งค่าแอพไม่สำเร็จ");
+            const nextIcons={...(cur.navigation?.menu_group_icons||{})};
+            if(icon)nextIcons[groupIconTarget]=icon;
+            else delete nextIcons[groupIconTarget];
+            const saveRes=await fetch("/api/settings",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({...cur,navigation:{...cur.navigation,menu_group_icons:nextIcons}})});
+            const saved=await saveRes.json();
+            if(!saveRes.ok)throw Error(saved.error||"บันทึกไอคอนกรุ๊ปเมนูไม่สำเร็จ");
+            settingsChanged();
+            setRevision(n=>n+1);
+            setNotice(icon?`ตั้งไอคอนให้กรุ๊ป "${groupIconTarget}" แล้ว`:`ล้างไอคอนกรุ๊ป "${groupIconTarget}" แล้ว`);
+            setGroupIconTarget(null);
+          }catch(e){setErr((e as Error).message);}
+          finally{setGroupIconSaving(false);}
+        }}
+      />
+    </EditorDialog>}
     <header className="designer-header"><h2 className="view-section-title">View</h2><div className="designer-save-state" role="status">{notice || (dirty ? "มีการแก้ไขที่ยังไม่บันทึก" : loaded ? "บันทึกการตั้งค่าแล้ว" : "กำลังโหลด…")}</div><button type="button" onClick={()=>setPublicFormsOpen(true)}><Icon name="external"/>ฟอร์มสาธารณะ</button><Link className="button" href="/readiness" onClick={e=>leave(e,"/readiness")}>ตรวจความพร้อมก่อนเผยแพร่</Link><button type="button" disabled={busy || !changed} onClick={resetChanges}>ย้อนกลับการแก้ไข</button><button className="primary view-save-button" aria-label={busy?"กำลังบันทึก":"บันทึก View"} aria-busy={busy} disabled={busy || !dirty} onClick={save}><span className="view-save-label" aria-hidden={busy}><Icon name="check"/>บันทึก View</span>{busy&&<span className="app-loading-spinner view-save-spinner" aria-hidden="true"/>}</button></header>
     <div className="designer-mobile-tabs" role="tablist" aria-label="พื้นที่จัดการ View">{[["views", "รายการ View"], ["editor", "ตั้งค่า View"], ["preview", "Preview"]].map(([key, label]) => <button key={key} role="tab" aria-selected={mobileTab === key} onClick={() => setMobileTab(key)}>{label}</button>)}</div>
     <aside className={`designer-view-list ${mobileTab === "views" ? "mobile-active" : ""}`} aria-label="รายการ View"><div className="designer-list-heading"><h1>Views</h1><span className="badge">{sidebarViews.length}</span></div><div className="designer-view-search"><Icon name="search" width="16" height="16"/><input aria-label="ค้นหา View" placeholder="ค้นหา View…" value={query} onChange={e => setQuery(e.target.value)}/></div>
       {!loaded ? <AppLoading compact/> : VIEW_CATEGORIES.map(([position, title]) => <section key={position} className="designer-nav-group"><div className="designer-group-heading"><h2>{title}</h2>{["primary","menu"].includes(position)&&<button type="button" className="icon-button" title={"จัดลำดับ "+title} aria-label={"จัดลำดับ "+title} disabled={busy||!views.some(v=>v.position===position)} onClick={()=>guard(()=>setOrdering(position))}><Icon name="list" width="16" height="16"/></button>}{position!=="system"&&<button className="icon-button" disabled={busy || position==="inline" && !tables.some(t=>t.columns.some(c=>c.type==="ref" && !c.is_virtual))} aria-label={`เพิ่ม ${title}`} title={`เพิ่ม ${title}`} onClick={() => add(position)}><Icon name="plus" width="17" height="17"/></button>}</div>
-        {!["inline","system"].includes(position)?(()=>{const primaryAll=position==="primary"?sidebarViews.filter(v=>viewCategory(v)==="primary"):[];return menuViewGroups(sidebarViews.filter(v=>viewCategory(v)===position&&`${v.label} ${v.name} ${tables.find(t=>t.name===v.table_name)?.label||""} ${v.table_name}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()))).map(group=><div key={group.name} className="designer-menu-subgroup">{group.name&&<h3>{group.name}</h3>}{group.views.map(v=>{const inMore=position==="primary"&&primaryAll.length>5&&primaryAll.findIndex(x=>x.name===v.name)>=4;return <button key={v.name} className={`designer-view-item ${draft?.name===v.name?"selected":""}`} aria-label={`แก้ไข View ${v.label}`} aria-current={draft?.name===v.name?"page":undefined} disabled={busy} onClick={()=>{if(draft?.name!==v.name)guard(()=>open(v));}}><Icon name={viewIcon(v)} width="17" height="17"/><span>{v.label||v.name}</span>{inMore&&<small className="nav-more-tag" title="บนมือถือจะแสดงอยู่ในปุ่ม เพิ่มเติม">เพิ่มเติม</small>}</button>;})}</div>);})():[...tables,{name:"",label:"หน้าจอไม่มีตาราง",columns:[]}].map(t=>{const matches=sidebarViews.filter(v=>viewCategory(v)===position&&v.table_name===t.name&&`${v.label} ${v.name} ${t.label} ${t.name}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));if(!matches.length)return null;const key=position+":"+t.name,expanded=query.trim()?true:!!tableGroups[key];return <div className="designer-table-group" key={t.name}><button type="button" className="designer-table-group-toggle" aria-expanded={expanded} aria-label={`กลุ่มตาราง ${t.label} · ${title}`} onClick={()=>setTableGroups(previous=>({...previous,[key]:!expanded}))}><Icon name="chevron" width="13" height="13" style={{transform:expanded?"rotate(90deg)":undefined}}/><Icon name="database" width="15" height="15"/><span>{t.label}<small>{t.name}</small></span><span className="badge">{matches.length}</span></button>{expanded&&<div className="designer-table-group-items">{matches.map(v=><button key={v.name} className={`designer-view-item ${draft?.name===v.name?"selected":""}`} aria-label={`แก้ไข View ${v.label}`} aria-current={draft?.name===v.name?"page":undefined} disabled={busy} onClick={()=>{if(draft?.name!==v.name)guard(()=>open(v));}}><Icon name={viewIcon(v)} width="17" height="17"/><span>{v.label||v.name}</span></button>)}</div>}</div>;})}
+        {!["inline","system"].includes(position)?(()=>{const primaryAll=position==="primary"?sidebarViews.filter(v=>viewCategory(v)==="primary"):[];return menuViewGroups(sidebarViews.filter(v=>viewCategory(v)===position&&`${v.label} ${v.name} ${tables.find(t=>t.name===v.table_name)?.label||""} ${v.table_name}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()))).map(group=>{const gIcon=group.name?(appSettings.navigation.menu_group_icons?.[group.name] as IconName|undefined):undefined;const isGroupOpen=!group.name||Boolean(query.trim())||Boolean(menuSubgroupsOpen[group.name]);const toggleGroup=()=>setMenuSubgroupsOpen(old=>({...old,[group.name]:!old[group.name]}));return <div key={group.name} className={`designer-menu-subgroup ${group.name?"has-group-head":""} ${isGroupOpen?"is-open":"is-collapsed"}`}>{group.name&&<div className="designer-menu-subgroup-head"><button type="button" className="designer-group-head-label" aria-expanded={isGroupOpen} onClick={toggleGroup}>{gIcon&&<Icon name={gIcon} width="14" height="14" className="designer-group-title-icon"/>}<span>{group.name}</span></button><div className="designer-group-head-actions"><button type="button" className="icon-button designer-group-icon-btn designer-group-chevron-btn" title={isGroupOpen?`ย่อกรุ๊ป ${group.name}`:`ขยายกรุ๊ป ${group.name}`} aria-label={isGroupOpen?`ย่อกรุ๊ป ${group.name}`:`ขยายกรุ๊ป ${group.name}`} aria-expanded={isGroupOpen} onClick={toggleGroup}><Icon name="chevron" width="13" height="13" style={{transform:isGroupOpen?"rotate(90deg)":"rotate(0deg)",transition:"transform 0.15s ease"}}/></button>{position==="menu"&&<button type="button" className="icon-button designer-group-icon-btn" title={`จัดการกรุ๊ป ${group.name}`} aria-label={`จัดการกรุ๊ปเมนู ${group.name}`} disabled={busy||groupIconSaving} onClick={()=>{setGroupRenameMode(false);setGroupMenuTarget(group.name);}}>⋮</button>}</div></div>}{isGroupOpen&&<div className={group.name?"designer-menu-subgroup-items":undefined}>{group.views.map(v=>{const inMore=position==="primary"&&primaryAll.length>5&&primaryAll.findIndex(x=>x.name===v.name)>=4;return <button key={v.name} className={`designer-view-item ${draft?.name===v.name?"selected":""}`} aria-label={`แก้ไข View ${v.label}`} aria-current={draft?.name===v.name?"page":undefined} disabled={busy} onClick={()=>{if(draft?.name!==v.name)guard(()=>open(v));}}><Icon name={viewIcon(v)} width="17" height="17"/><span>{v.label||v.name}</span>{inMore&&<small className="nav-more-tag" title="บนมือถือจะแสดงอยู่ในปุ่ม เพิ่มเติม">เพิ่มเติม</small>}</button>;})}</div>}</div>;});})():[...tables,{name:"",label:"หน้าจอไม่มีตาราง",columns:[]}].map(t=>{const matches=sidebarViews.filter(v=>viewCategory(v)===position&&v.table_name===t.name&&`${v.label} ${v.name} ${t.label} ${t.name}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));if(!matches.length)return null;const key=position+":"+t.name,expanded=query.trim()?true:!!tableGroups[key];return <div className="designer-table-group" key={t.name}><button type="button" className="designer-table-group-toggle" aria-expanded={expanded} aria-label={`กลุ่มตาราง ${t.label} · ${title}`} onClick={()=>setTableGroups(previous=>({...previous,[key]:!expanded}))}><Icon name="chevron" width="13" height="13" style={{transform:expanded?"rotate(90deg)":undefined}}/><Icon name="database" width="15" height="15"/><span>{t.label}<small>{t.name}</small></span><span className="badge">{matches.length}</span></button>{expanded&&<div className="designer-table-group-items">{matches.map(v=><button key={v.name} className={`designer-view-item ${draft?.name===v.name?"selected":""}`} aria-label={`แก้ไข View ${v.label}`} aria-current={draft?.name===v.name?"page":undefined} disabled={busy} onClick={()=>{if(draft?.name!==v.name)guard(()=>open(v));}}><Icon name={viewIcon(v)} width="17" height="17"/><span>{v.label||v.name}</span></button>)}</div>}</div>;})}
         {!sidebarViews.some(v => viewCategory(v) === position) && <p className="designer-list-empty">ยังไม่มี View</p>}
       </section>)}<div className="designer-list-footer"><Icon name="database" width="14" height="14"/><span>ก่อนเปลี่ยน View กรุณาปิดแอปและสำรอง data.db</span></div>
     </aside>

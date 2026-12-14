@@ -98,9 +98,55 @@ export default function ColumnEditor({ column: c, onChange, columns, tables, pre
               <strong>Button</strong>
               <small>ปุ่มกดเลือกได้ทันที</small>
             </button>
+            <button type="button" role="radio" aria-checked={c.input_mode==="chips"} className={"input-mode-card"+(c.input_mode==="chips"?" is-active":"")} disabled={busy} onClick={()=>onChange({input_mode:"chips"})}>
+              <span className="input-mode-preview" aria-hidden="true">
+                <svg viewBox="0 0 88 44" width="88" height="44" fill="none">
+                  <rect x="4" y="8" width="28" height="12" rx="6" fill="currentColor" opacity="0.88"/>
+                  <rect x="10" y="12.5" width="16" height="3" rx="1.5" fill="var(--panel, #fff)"/>
+                  <rect x="36" y="8" width="22" height="12" rx="6" stroke="currentColor" strokeWidth="1.4" opacity="0.55"/>
+                  <rect x="42" y="12.5" width="10" height="3" rx="1.5" fill="currentColor" opacity="0.45"/>
+                  <rect x="4" y="24" width="32" height="12" rx="6" stroke="currentColor" strokeWidth="1.4" opacity="0.55"/>
+                  <rect x="10" y="28.5" width="20" height="3" rx="1.5" fill="currentColor" opacity="0.45"/>
+                  <rect x="40" y="24" width="14" height="12" rx="6" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2 2" opacity="0.7"/>
+                  <path d="M47 27.5V32.5M44.5 30H49.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" opacity="0.8"/>
+                </svg>
+              </span>
+              <strong>Chips</strong>
+              <small>ชิปเรียงชิดซ้าย มีปุ่ม +</small>
+            </button>
+            <button type="button" role="radio" aria-checked={c.input_mode==="segmented"} className={"input-mode-card"+(c.input_mode==="segmented"?" is-active":"")} disabled={busy} onClick={()=>onChange({input_mode:"segmented"})}>
+              <span className="input-mode-preview" aria-hidden="true">
+                <svg viewBox="0 0 88 44" width="88" height="44" fill="none">
+                  <rect x="4" y="12" width="80" height="20" rx="7" stroke="currentColor" strokeWidth="1.4" opacity="0.4"/>
+                  <rect x="6" y="14" width="25" height="16" rx="5" fill="currentColor" opacity="0.88"/>
+                  <rect x="12" y="20.5" width="13" height="3" rx="1.5" fill="var(--panel, #fff)"/>
+                  <rect x="38" y="20.5" width="12" height="3" rx="1.5" fill="currentColor" opacity="0.45"/>
+                  <rect x="63" y="20.5" width="12" height="3" rx="1.5" fill="currentColor" opacity="0.45"/>
+                </svg>
+              </span>
+              <strong>Segmented</strong>
+              <small>แถบสลับติดกัน</small>
+            </button>
+            <button type="button" role="radio" aria-checked={c.input_mode==="stack"} className={"input-mode-card"+(c.input_mode==="stack"?" is-active":"")} disabled={busy} onClick={()=>onChange({input_mode:"stack"})}>
+              <span className="input-mode-preview" aria-hidden="true">
+                <svg viewBox="0 0 88 44" width="88" height="44" fill="none">
+                  <rect x="4" y="4" width="80" height="10" rx="4" fill="currentColor" opacity="0.16" stroke="currentColor" strokeWidth="1.4"/>
+                  <circle cx="11" cy="9" r="2.5" fill="currentColor"/>
+                  <rect x="18" y="7.5" width="38" height="3" rx="1.5" fill="currentColor" opacity="0.85"/>
+                  <rect x="4" y="17" width="80" height="10" rx="4" stroke="currentColor" strokeWidth="1.2" opacity="0.4"/>
+                  <circle cx="11" cy="22" r="2.5" stroke="currentColor" strokeWidth="1.2" opacity="0.5"/>
+                  <rect x="18" y="20.5" width="46" height="3" rx="1.5" fill="currentColor" opacity="0.4"/>
+                  <rect x="4" y="30" width="80" height="10" rx="4" stroke="currentColor" strokeWidth="1.2" opacity="0.4"/>
+                  <circle cx="11" cy="35" r="2.5" stroke="currentColor" strokeWidth="1.2" opacity="0.5"/>
+                  <rect x="18" y="33.5" width="30" height="3" rx="1.5" fill="currentColor" opacity="0.4"/>
+                </svg>
+              </span>
+              <strong>Stack</strong>
+              <small>รายการแนวตั้งเต็มแถว</small>
+            </button>
           </div>
         </div>
-        {c.input_mode==="button"&&<div className="field"><label htmlFor={id("button-limit")}>จำนวนปุ่มที่แสดง</label><SearchSelect id={id("button-limit")} disabled={busy} value={c.button_limit??5} onChange={e=>onChange({button_limit:Number(e.target.value)})}>{[1,2,3,4,5].map(n=><option key={n} value={n}>{n} รายการ</option>)}</SearchSelect><small className="hint">แสดงไม่เกิน 5 รายการ ตัวเลือกที่เหลือเปิดจากปุ่ม “เพิ่มเติม”</small></div>}
+        {["button","chips","segmented","stack"].includes(c.input_mode||"")&&<div className="field"><label htmlFor={id("button-limit")}>จำนวนตัวเลือกที่แสดง</label><SearchSelect id={id("button-limit")} disabled={busy} value={c.button_limit??5} onChange={e=>onChange({button_limit:Number(e.target.value)})}>{[1,2,3,4,5,6,7,8,9,10].map(n=><option key={n} value={n}>{n} รายการ</option>)}</SearchSelect><small className="hint">แสดงไม่เกิน {c.button_limit??5} รายการ ตัวเลือกที่เหลือเปิดจากปุ่ม {["chips","segmented"].includes(c.input_mode||"")?"“+”":"“เพิ่มเติม”"}</small></div>}
       </>}
       {c.type==="latlong"&&!c.is_virtual&&<label className="toggle-setting"><span>ใช้ตำแหน่งปัจจุบัน (GPS)<small>เพิ่มข้อมูล: ดึงอัตโนมัติและไม่ให้พิมพ์พิกัดเอง · แก้ข้อมูล: เก็บตำแหน่งเดิม กดดึงใหม่ได้ · ต้องอนุญาตตำแหน่งในเบราว์เซอร์</small></span><input className="switch" type="checkbox" disabled={busy} checked={!!c.gps_auto} onChange={e=>onChange({gps_auto:e.target.checked,...(e.target.checked?{default_expr:"",reset_on_edit:false,reset_columns:[]}:{})})}/></label>}
       {c.type==="file"&&!c.is_virtual&&<div className="field"><label htmlFor={id("file-path")}>Path โฟลเดอร์ไฟล์</label><input id={id("file-path")} value={c.file_path||""} disabled={busy} maxLength={160} placeholder="reports/inspection" onChange={e=>onChange({file_path:e.target.value})}/><small className="hint">เก็บใน uploads ข้าง data.db เช่น reports/inspection · เว้นว่างเพื่อเก็บเฉพาะในฐานข้อมูล · มีผลกับไฟล์ใหม่ ทั้งอัปโหลดและ PDF จาก Automation</small></div>}{c.type==="image"&&!c.is_virtual&&<div className="field"><label htmlFor={id("image-path")}>Path โฟลเดอร์รูปภาพ</label><div className="formula-input"><FormulaEditor id={id("image-path")} columns={columns} tables={tables} compact rows={2} value={c.image_path||""} disabled={busy} maxLength={2000} placeholder={'products/photos หรือ [inspection_id]'} onChange={e=>onChange({image_path:e.target.value})}/><button type="button" className="formula-trigger" disabled={busy} aria-label="เขียนสูตรโฟลเดอร์รูปภาพ" onClick={()=>setImagePathAssistant(true)}>ƒ</button></div><small className="hint">ใส่ path คงที่ หรือสูตร เช่น [inspection_id] หรือ CONCATENATE("inspection/", [inspection_id]) · ใช้ค่าของแถวที่บันทึกแล้ว รวม Ref ของรายการลูก · เว้นว่างใช้ค่าตั้งต้นของแอป · ผลลัพธ์ต้องเป็นชื่ออังกฤษ ตัวเลข _ หรือ - คั่นด้วย / ห้ามใช้ .. · รูปเดิมไม่ย้ายโฟลเดอร์</small></div>}

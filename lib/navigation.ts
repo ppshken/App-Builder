@@ -17,8 +17,8 @@ export const NAVIGATION_STYLES = [
  {name:"raised-underline",label:"ปุ่มเด่นและเส้นใต้",description:"ปุ่มเด่นพร้อมเส้นเมนูที่เลือก"},
  {name:"raised-pill",label:"ปุ่มเด่นและแคปซูล",description:"ปุ่มเด่นพร้อมพื้นหลังเมนู"},
 ] as const;
-export type NavigationSettings={style:typeof NAVIGATION_STYLES[number]["name"];labels:"always"|"active"|"none";surface:"full"|"floating";density:"comfortable"|"compact";featured_view:string;desktop:typeof DESKTOP_NAVIGATION_STYLES[number]["name"];height?:number|null;menu_group_collapsible?:boolean;menu_group_default?:"expanded"|"collapsed"};
-export const DEFAULT_NAVIGATION:NavigationSettings={style:"standard",labels:"always",surface:"full",density:"comfortable",featured_view:"",desktop:"sidebar",height:null,menu_group_collapsible:false,menu_group_default:"expanded"};
+export type NavigationSettings={style:typeof NAVIGATION_STYLES[number]["name"];labels:"always"|"active"|"none";surface:"full"|"floating";density:"comfortable"|"compact";featured_view:string;desktop:typeof DESKTOP_NAVIGATION_STYLES[number]["name"];height?:number|null;menu_group_collapsible?:boolean;menu_group_default?:"expanded"|"collapsed";menu_group_icons?:Record<string,string>};
+export const DEFAULT_NAVIGATION:NavigationSettings={style:"standard",labels:"always",surface:"full",density:"comfortable",featured_view:"",desktop:"sidebar",height:null,menu_group_collapsible:false,menu_group_default:"expanded",menu_group_icons:{}};
 export function validateNavigation(value:unknown):NavigationSettings {
  if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).some(k=>!Object.hasOwn(DEFAULT_NAVIGATION,k)))throw Error("การตั้งค่า Navigation Bar ไม่ถูกต้อง");
  const n={...DEFAULT_NAVIGATION,...value} as NavigationSettings;
@@ -27,6 +27,7 @@ export function validateNavigation(value:unknown):NavigationSettings {
  if(n.height!==null&&n.height!==undefined&&(typeof n.height!=="number"||!Number.isInteger(n.height)||n.height<52||n.height>100))throw Error("ความสูง Navigation Bar ต้องเป็นจำนวนเต็ม 52–100 พิกเซล หรือเว้นว่างเพื่อใช้อัตโนมัติ");
  if(n.menu_group_collapsible!==undefined&&typeof n.menu_group_collapsible!=="boolean")throw Error("การพับ-ขยายกรุ๊ปเมนูต้องเป็นเปิดหรือปิด");
  if(n.menu_group_default!==undefined&&!["expanded","collapsed"].includes(n.menu_group_default))throw Error("ค่าเริ่มต้นของกรุ๊ปเมนูไม่ถูกต้อง");
+ if(n.menu_group_icons!==undefined){if(!n.menu_group_icons||typeof n.menu_group_icons!=="object"||Array.isArray(n.menu_group_icons))throw Error("ไอคอนกรุ๊ปเมนูไม่ถูกต้อง");const entries=Object.entries(n.menu_group_icons);if(entries.length>100)throw Error("กำหนดไอคอนกรุ๊ปเมนูได้ไม่เกิน 100 กรุ๊ป");const clean:Record<string,string>={};for(const [k,v] of entries){if(typeof k!=="string"||!k.trim()||k.length>100||typeof v!=="string"||v.length>80)throw Error("ไอคอนกรุ๊ปเมนูไม่ถูกต้อง");if(v.trim())clean[k.trim()]=v.trim();}n.menu_group_icons=clean;}
  return n;
 }
 export function featuredNavigationItem(ids:string[],settings:NavigationSettings){return ids.includes(settings.featured_view)?settings.featured_view:ids[Math.floor(ids.length/2)]||"";}

@@ -16,12 +16,14 @@ export function relatedTitle(label:string,custom?:string){return custom?.trim()|
 
 export function menuViewGroups(views:AppView[]){
   const groups=new Map<string,AppView[]>();
-  // Desktop primary navigation must precede every menu group.
+  // Desktop primary navigation and ungrouped menu views must precede every named menu group.
   const primary=views.filter(view=>view.position==="primary");
-  if(primary.length)groups.set("",primary);
+  const ungrouped=views.filter(view=>view.position!=="primary"&&!(view.position==="menu"&&view.menu_group?.trim()));
+  if(primary.length||ungrouped.length)groups.set("",[...primary,...ungrouped]);
   for(const view of views){
     if(view.position==="primary")continue;
     const name=view.position==="menu"?view.menu_group?.trim()||"":"";
+    if(!name)continue;
     const items=groups.get(name);
     if(items)items.push(view);else groups.set(name,[view]);
   }

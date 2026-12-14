@@ -5341,18 +5341,27 @@ tbody tr:hover {
 .inline-related .record-card {
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
   margin: 10px 0;
 }
-.inline-related .record-card > .runtime-row-actions {
-  flex-basis: auto;
-  border-top: 0;
-  padding: 0;
-  margin: 0;
+.inline-related .record-card > .record-card-main {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.inline-related .record-card > .clickable-inline-card {
+  cursor: pointer;
+}
+.inline-related .record-card > .record-edit {
   flex-shrink: 0;
-  flex-wrap: nowrap;
+}
+.inline-related .record-card > .runtime-row-actions {
+  flex-basis: 100%;
+  border-top: 1px solid var(--line);
+  padding: 10px 0 0;
+  margin: 0;
+  flex-wrap: wrap;
 }
 .inline-related .record-card.list-style-card {
   padding: 14px;
@@ -20706,8 +20715,50 @@ input:is(
   background: var(--bg) !important;
   border-radius: 6px;
 }
+.runtime-menu-group-toggle .runtime-menu-group-icon.is-fallback {
+  display: none;
+}
 .runtime-desktop.runtime-menu-collapsed .runtime-menu-group-toggle {
+  display: flex !important;
+  justify-content: center;
+  align-items: center;
+  padding: 10px 0 !important;
+  min-height: 44px !important;
+  position: relative;
+  border-radius: 10px;
+}
+.runtime-desktop.runtime-menu-collapsed .runtime-menu-group-toggle[aria-expanded="true"] {
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent)) !important;
+  color: var(--accent) !important;
+}
+.runtime-desktop.runtime-menu-collapsed .runtime-menu-group-toggle .runtime-menu-group-icon {
+  display: block;
+  width: 20px;
+  height: 20px;
+  opacity: 0.9;
+}
+.runtime-desktop.runtime-menu-collapsed .runtime-menu-group-toggle .runtime-menu-group-name,
+.runtime-desktop.runtime-menu-collapsed .runtime-menu-group-toggle .runtime-menu-group-chevron {
   display: none !important;
+}
+.icon-picker-fullscreen-inline {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.icon-picker-fullscreen-inline .icon-picker-expanded {
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.icon-picker-fullscreen-inline .icon-picker-grid {
+  flex: 1;
+  max-height: none;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
 }
 
 /* 3. Dashboard Chart Panel Auto-Height (No Vertical Scrollbar) */
@@ -21804,4 +21855,310 @@ input:is(
   .designer-preview-stage {
     padding: 6px 0;
   }
+}
+
+/* Input Mode Picker (5 cards: Dropdown, Button, Chips, Segmented, Stack) */
+.input-mode-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 8px;
+}
+
+/* ChoiceInput: Chips mode (left-aligned pills + inline "+" button) */
+.choice-input-mode-chips > .choice-input-buttons-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 8px;
+}
+.choice-input-mode-chips > .choice-input-buttons-chips > .choice-input-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  min-height: 36px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.choice-input-mode-chips > .choice-input-buttons-chips > .choice-input-option input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.choice-input-mode-chips > .choice-input-buttons-chips > .choice-input-option.is-selected {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+.choice-input-mode-chips > .choice-input-buttons-chips > .choice-input-plus-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+  color: var(--accent);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+.choice-input-mode-chips > .choice-input-buttons-chips > .choice-input-plus-chip:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+  border-color: var(--accent);
+}
+
+/* ChoiceInput: Segmented mode (connected bar + inline "+" button) */
+.choice-input-mode-segmented > .choice-input-buttons-segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 3px;
+  padding: 3px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--line);
+  background: var(--bg);
+  max-width: 100%;
+}
+.choice-input-mode-segmented > .choice-input-buttons-segmented > .choice-input-option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 5px 14px;
+  border: 0;
+  border-radius: calc(var(--radius-md, 10px) - 3px);
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+}
+.choice-input-mode-segmented > .choice-input-buttons-segmented > .choice-input-option input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.choice-input-mode-segmented > .choice-input-buttons-segmented > .choice-input-option.is-selected {
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+}
+.choice-input-mode-segmented > .choice-input-buttons-segmented > .choice-input-plus-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: calc(var(--radius-md, 10px) - 3px);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* ChoiceInput: Stack mode (full-width vertical option cards) */
+.choice-input-mode-stack > .choice-input-buttons-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.choice-input-mode-stack > .choice-input-buttons-stack > .choice-input-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm, 10px);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.choice-input-mode-stack > .choice-input-buttons-stack > .choice-input-option.is-selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+  font-weight: 600;
+}
+
+/* Menu group icon picker button in View Designer & runtime group icon alignment */
+.designer-menu-subgroup.has-group-head {
+  margin: 6px 0;
+}
+.designer-menu-subgroup-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 6px 5px 10px;
+  margin: 0 6px 4px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--line) 32%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+}
+.designer-group-head-label {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start !important;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 0 !important;
+  min-height: 24px !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+.designer-group-head-label > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.designer-group-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.designer-menu-subgroup-items {
+  padding-left: 8px;
+}
+.designer-group-title-icon {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+.designer-group-icon-btn {
+  width: 26px !important;
+  min-width: 26px !important;
+  height: 26px !important;
+  min-height: 26px !important;
+  padding: 0 !important;
+  border-radius: 6px;
+  color: var(--mute);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+  opacity: 0.78;
+  flex-shrink: 0;
+  transition: opacity 0.15s, color 0.15s, background 0.15s;
+}
+.designer-group-icon-btn:hover {
+  opacity: 1;
+  color: var(--ink);
+  background: var(--bg);
+}
+.designer-group-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.designer-group-modal-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.designer-group-action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+.designer-group-action-item {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start !important;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.designer-group-action-item:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg));
+}
+.designer-group-action-item > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.designer-group-action-item strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.designer-group-action-item small {
+  font-size: 11px;
+  color: var(--mute);
+}
+.designer-group-rename-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 10px;
+}
+.designer-group-rename-form .row {
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Transparent / no-background list image shape */
+.image-shape-plain .record-avatar,
+.inline-related .image-shape-plain .record-avatar {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+}
+.image-shape-plain .record-avatar .data-image,
+.inline-related .image-shape-plain .record-avatar .data-image {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  object-fit: contain !important;
+}
+.runtime-menu-group h3.has-group-icon {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.runtime-menu-group-toggle .runtime-menu-group-icon,
+.runtime-menu-group h3 .runtime-menu-group-icon {
+  flex-shrink: 0;
+  opacity: 0.85;
 }
