@@ -3,7 +3,7 @@ import {references} from './expression';
 export type PdfCell={text:string;colSpan?:number;rowSpan?:number;bold?:boolean;align?:'left'|'center'|'right'};
 export type PdfGrid={rows:number;cols:number;cells:PdfCell[][];widths:number[];heights:number[];header_rows:number;border_color:string;border_style:'solid'|'dashed'|'none';padding:number;header_background:string};
 export type PdfRelatedImage={fit:'contain'|'cover';height:number};
-export type PdfSummaryCell=Pick<PdfCell,'text'|'colSpan'|'align'> & {total_column?:string};
+export type PdfSummaryCell=Pick<PdfCell,'text'|'colSpan'|'align'|'bold'> & {total_column?:string;valign?:'top'|'middle'|'bottom'};
 export type PdfRelated={fixed_rows?:boolean;blank_rules?:'grid'|'vertical';summary_rule?:'none'|'solid'|'double';summary_rows?:PdfSummaryCell[][];continuation_rows?:number;images?:Record<string,PdfRelatedImage>;source_kind?:'ref'|'list';list_column?:string;table_name:string;ref_column:string;columns:string[];labels:Record<string,string>;header_aligns?:Record<string,'left'|'center'|'right'>;cell_aligns?:Record<string,'left'|'center'|'right'>;vertical_aligns?:Record<string,'top'|'middle'|'bottom'>;header_color?:string;header_bold?:boolean;zebra_background?:string;vertical_align?:'top'|'middle'|'bottom';widths:number[];mode:'table'|'grid';grid_columns:number;rows_per_page:number;row_height:number;show_header:boolean;header_background:string;border_color:string;padding:number;filter_expr:string;sort_column:string;sort_dir:'asc'|'desc';limit:number};
 export type PdfElement={id:string;kind:'text'|'field'|'image'|'line'|'box'|'page'|'table'|'related';x:number;y:number;width:number;height:number;text:string;column:string;image_src?:string;fontSize:number;color:string;background:string;align:'left'|'center'|'right';bold:boolean;page?:number;locked?:boolean;repeat_all_pages?:boolean;grid?:PdfGrid;related?:PdfRelated};
 export type PdfLayout={margin_mm?:number;elements:PdfElement[];pages?:number;grid?:boolean;snap?:boolean};
@@ -50,6 +50,8 @@ function validateRelatedSummary(r:PdfRelated, columns:{name:string}[], validateF
    width+=cell.colSpan??1;
    if(typeof cell.text!=='string'||cell.text.length>4000)throw Error('ข้อความส่วนสรุปไม่ถูกต้อง');
    if(cell.align!==undefined&&!['left','center','right'].includes(cell.align))throw Error('การจัดข้อความส่วนสรุปไม่ถูกต้อง');
+   if(cell.bold!==undefined&&typeof cell.bold!=='boolean')throw Error('ตัวหนาส่วนสรุปไม่ถูกต้อง');
+   if(cell.valign!==undefined&&!['top','middle','bottom'].includes(cell.valign))throw Error('การจัดแนวตั้งส่วนสรุปไม่ถูกต้อง');
    if(cell.total_column!==undefined&&!r.columns.includes(cell.total_column))throw Error('ไม่พบคอลัมน์ลูกที่รวมยอด');
    if(cell.text.startsWith('='))validateFormula(cell.text.slice(1));
    else for(const match of cell.text.matchAll(/\[([a-z][a-z0-9_]{0,40})\]/g)){

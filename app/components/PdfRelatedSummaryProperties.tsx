@@ -8,9 +8,12 @@ import type {PdfRelated,PdfSummaryCell} from '@/lib/pdf-design';
 import type {PdfSourceTable} from './PdfTableProperties';
 
 type Align='left'|'center'|'right';
+type VAlign='top'|'middle'|'bottom';
 type SourceMode='text'|'column'|'formula';
 const ALIGNS:Align[]=['left','center','right'];
+const VALIGNS:VAlign[]=['top','middle','bottom'];
 const ALIGN_LABELS:Record<Align,string>={left:'ซ้าย',center:'กลาง',right:'ขวา'};
+const VALIGN_LABELS:Record<VAlign,string>={top:'บน',middle:'กลาง',bottom:'ล่าง'};
 
 function inferSourceMode(cell:PdfSummaryCell):SourceMode{
   if(cell.total_column)return 'column';
@@ -211,12 +214,32 @@ export default function PdfRelatedSummaryProperties({related,parentColumns,child
                                 <input type="number" min={1} max={maxSpan} value={span} onChange={event=>update({colSpan:Math.max(1,Math.min(maxSpan,Math.floor(Number(event.target.value)||1)))})}/>
                               </label>
                               <div className="pdf-align-field">
-                                <span>จัดข้อความ</span>
-                                <div className="pdf-align-segment" role="group" aria-label={'จัดข้อความช่อง '+(column+1)}>
-                                  {ALIGNS.map(a=>(
-                                    <button key={a} type="button" aria-pressed={(cell.align??'left')===a} onClick={()=>update({align:a})}>{ALIGN_LABELS[a]}</button>
-                                  ))}
-                                </div>
+                                <span>ตัวอักษร</span>
+                                <button
+                                  type="button"
+                                  className="pdf-bold-toggle"
+                                  aria-pressed={!!cell.bold}
+                                  aria-label={'ตัวหนาช่อง '+(column+1)}
+                                  onClick={()=>update({bold:!cell.bold})}
+                                >
+                                  <strong>B</strong> ตัวหนา
+                                </button>
+                              </div>
+                            </div>
+                            <div className="pdf-align-field">
+                              <span>จัดตำแหน่งแนวนอน</span>
+                              <div className="pdf-align-segment" role="group" aria-label={'จัดข้อความช่อง '+(column+1)}>
+                                {ALIGNS.map(a=>(
+                                  <button key={a} type="button" aria-pressed={(cell.align??'left')===a} onClick={()=>update({align:a})}>{ALIGN_LABELS[a]}</button>
+                                ))}
+                              </div>
+                            </div>
+                            <div className="pdf-align-field">
+                              <span>จัดตำแหน่งแนวตั้ง</span>
+                              <div className="pdf-align-segment" role="group" aria-label={'จัดแนวตั้งช่อง '+(column+1)}>
+                                {VALIGNS.map(v=>(
+                                  <button key={v} type="button" aria-pressed={(cell.valign??'top')===v} onClick={()=>update({valign:v})}>{VALIGN_LABELS[v]}</button>
+                                ))}
                               </div>
                             </div>
                           </div>
