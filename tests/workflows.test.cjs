@@ -59,3 +59,32 @@ const layout={margin_mm:10,elements:[base]};assert.deepEqual(validatePdfTemplate
 test('PDF auto continuation rejects a slot that cannot fit one row without overlapping the next slot',()=>{const {pdfRelatedPagePlan}=require('../.test-build/pdf-design');const r={id:'a',kind:'related',x:0,y:100,width:100,height:40,related:{mode:'table',rows_per_page:1,row_height:20,show_header:true,continuation_rows:0}},next={...r,id:'b',y:110};assert.throws(()=>pdfRelatedPagePlan({elements:[r,next]},'portrait',r,2),/พื้นที่ไม่พอ/);assert.equal(pdfRelatedPagePlan({elements:[r,next]},'portrait',r,1).length,1);});
 
 test('PDF overflow diagnostics escape labels, cap visible details and do not modify printable coordinates',()=>{const {annotatePdfOverflow,pdfOverflowMessage}=require('../.test-build/pdf-overflow');const issue={id:'p1e0r1c1',page:2,table:'ตาราง 1',row:'3',column:'"><img src=x onerror=alert(1)>',verticalMm:4.2,horizontalMm:0};const html='<html><head></head><body><div data-pdf-cell="p1e0r1c1" style="height:10mm;overflow:hidden">PRIVATE_VALUE</div></body></html>';const marked=annotatePdfOverflow(html,[issue]);assert.ok(marked.includes('data-pdf-overflow="true"'));assert.ok(marked.includes('height:10mm;overflow:hidden'));assert.ok(!marked.includes('<img src=x'));assert.ok(pdfOverflowMessage(issue).includes('หน้า 2'));assert.ok(!pdfOverflowMessage(issue).includes('PRIVATE_VALUE'));assert.equal(annotatePdfOverflow(html,[]),html);const many=annotatePdfOverflow(html,Array.from({length:30},(_,i)=>({...issue,row:String(i+1)})));const encoded=/name="pdf-overflow-messages" content="([^"]*)"/.exec(many)[1];assert.equal(JSON.parse(decodeURIComponent(encoded)).length,20);assert.ok(many.includes('pdf-overflow-count" content="30"'));});
+
+test('PDF child tables pad fixed rows and render one merged summary after all records',()=>{
+  const {pdfRelatedPagePlan}=require('../.test-build/pdf-design');
+  const {designedPdfHtml}=require('../.test-build/pdf-design-html');
+  const element={id:'items',kind:'related',x:0,y:0,width:100,height:120,fontSize:10,
+    color:'#17243a',background:'transparent',align:'left',related:{
+      table_name:'children',columns:['name','qty','amount'],labels:{},widths:[2,1,1],
+      mode:'table',rows_per_page:10,continuation_rows:10,row_height:10,show_header:true,
+      header_background:'#eeeeee',border_color:'#999999',padding:1,fixed_rows:true,
+      blank_rules:'vertical',summary_rule:'double',
+      summary_rows:[[{text:'TOTAL_MARKER',colSpan:2},{text:'',total_column:'amount'}]],
+    }};
+  const layout={elements:[element]};
+  const plan=count=>pdfRelatedPagePlan(layout,'portrait',element,count);
+  assert.deepEqual(plan(2).map(p=>[p.count,p.blankRows,p.summary]),[[2,8,true]]);
+  assert.deepEqual(plan(0).map(p=>[p.count,p.blankRows,p.summary]),[[0,10,true]]);
+  assert.deepEqual(plan(12).map(p=>[p.count,p.blankRows,p.summary]),[[10,0,false],[2,8,true]]);
+  assert.throws(()=>pdfRelatedPagePlan(layout,'portrait',{...element,height:110},2));
+  const rows=Array.from({length:12},(_,i)=>({name:'ITEM_'+i+'_END',qty:1,amount:300}));
+  const html=designedPdfHtml(layout,'portrait',{},[],(_t,_c,v)=>String(v),'parent',()=>null,
+    ()=>({rows,columns:element.related.columns.map(name=>({name}))}));
+  assert.equal(html.split('TOTAL_MARKER').length,2);
+  assert.ok(html.indexOf('TOTAL_MARKER')>html.indexOf('ITEM_11_END'));
+  assert.match(html,/colspan="2"/);
+  assert.match(html,/3,600\.00/);
+  assert.match(html,/double/);
+  assert.equal((html.match(/data-pdf-blank-row/g)||[]).length,8);
+  assert.match(html,/data-pdf-blank-row[^<]+<td[^>]*border-top:0;border-bottom:0/);
+});

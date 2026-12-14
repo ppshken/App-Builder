@@ -388,7 +388,13 @@ export function createSystemToolsHttp(database:UniversalDatabase,backupConfig?:S
             ...(c.type==='ref'&&c.ref_table?{ref_table:c.ref_table,ref_label:refLabels.get(c.ref_table)}:{}),
             editable:c.is_editable!==false&&c.is_editable!==0&&!c.auto_number&&!c.virtual_expr,
           }));
-          const versions=Object.fromEntries(rows.map(r=>[String(r.id),rowVersion(table,physical,r)]));
+          const versions=Object.fromEntries(rows.map(r=>{
+            const snapshot={
+              id:Number(r.id),
+              ...Object.fromEntries(physical.map(c=>[c.name,normalizeValue(c,r[c.name])])),
+            };
+            return [String(r.id),rowVersion(table,physical,snapshot)];
+          }));
 
           return {
             table,

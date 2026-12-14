@@ -193,7 +193,7 @@ export async function buildSystemPdfReport(session:DatabaseSession,context:Manag
   await prepare(columns,row,mainFields);
   for(const element of layout?.elements??[]){
     if(element.kind==='image'&&element.image_src)await loadImageSource(element.image_src);
-    for(const cells of element.grid?.cells??[])for(const cell of cells){
+    for(const cells of [...(element.grid?.cells??[]),...(element.related?.summary_rows??[])])for(const cell of cells){
       if(cell.text.startsWith('=')&&!formulaResults.has(cell.text.slice(1))){
         formulaResults.set(cell.text.slice(1),await evaluateAsyncExpression(cell.text.slice(1),row,reader,options));
       }

@@ -14,6 +14,8 @@ const VALIGN_LABELS:Record<VAlign,string>={top:'บน',middle:'กลาง',bo
 const ALIGNS:Align[]=['left','center','right'];
 const VALIGNS:VAlign[]=['top','middle','bottom'];
 
+import PdfRelatedSummaryProperties from './PdfRelatedSummaryProperties';
+
 export default function PdfTableProperties({element:e,columns,tables,parent,onChange}:{element:PdfElement;columns:Column[];tables:PdfSourceTable[];parent:string;onChange:(p:Partial<PdfElement>)=>void}){
   const [selected,setSelected]=useState({row:0,col:0});
   const [expandedCol,setExpandedCol]=useState<string|null>(null);
@@ -156,8 +158,10 @@ export default function PdfTableProperties({element:e,columns,tables,parent,onCh
           {r.mode==='grid'&&<label>การ์ดต่อแถว<input type="number" min={1} max={4} value={r.grid_columns} onChange={ev=>patch({grid_columns:Math.max(1,Math.min(4,Number(ev.target.value)))})}/></label>}
         </div>
         <small className="hint">หน้าแรกรองรับ {pdfRelatedPageSize(e)} รายการ · จำนวนแถวถูกจำกัดด้วยความสูงกรอบและหัวตาราง · หน้าถัดไป {r.continuation_rows===0?'เติมพื้นที่อัตโนมัติ':(r.continuation_rows??r.rows_per_page)+' แถว'} · เฉพาะหัว/ท้ายที่เปิดแสดงทุกหน้าจะซ้ำ</small>
-        <button type="button" onClick={()=>onChange({height:r.row_height*(r.rows_per_page+(r.mode==='table'&&r.show_header?1:0))})}>ปรับความสูงกรอบตามแถวหน้าแรก</button>
+        <button type="button" onClick={()=>onChange({height:r.row_height*(r.rows_per_page+(r.mode==='table'?Number(r.show_header)+(r.summary_rows?.length??0):0))})}>ปรับความสูงกรอบตามแถวหน้าแรก</button>
         <label className="pdf-property-check"><input type="checkbox" checked={r.show_header} onChange={ev=>patch({show_header:ev.target.checked})}/>แสดงหัวข้อ</label>
+
+        {r.mode==='table'&&<PdfRelatedSummaryProperties related={r} parentColumns={columns} childColumns={cols} tables={tables} patch={patch}/>}
 
         <details open className="pdf-related-section">
           <summary>เลือกคอลัมน์ ({r.columns.length}/12)</summary>
