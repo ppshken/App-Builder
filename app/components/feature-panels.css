@@ -704,3 +704,85 @@
   font-size: 11.5px;
   color: var(--mute, #94a3b8);
 }
+
+
+/* Visual Preview of LINE Receipt Flex Card */
+.fp-line-receipt-stage {
+  display: flex;
+  justify-content: center;
+  padding: 12px;
+  border-radius: 10px;
+  background: #8cabd9;
+}
+.fp-line-receipt-card {
+  width: 100%;
+  max-width: 320px;
+  background: #ffffff;
+  color: #111827;
+  border-radius: 16px;
+  padding: 18px 20px;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.16);
+}
+.fp-line-receipt-badge {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.fp-line-receipt-title {
+  margin-top: 6px;
+  font-size: 20px;
+  font-weight: 800;
+  line-height: 1.25;
+  color: #111827;
+}
+.fp-line-receipt-sub {
+  margin-top: 3px;
+  font-size: 12px;
+  color: #9ca3af;
+}
+.fp-line-receipt-sec {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #e5e7eb;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fp-line-receipt-heading {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #64748b;
+  margin-bottom: 2px;
+}
+.fp-line-receipt-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.fp-line-receipt-row span {
+  color: #555555;
+  min-width: 0;
+  word-break: break-word;
+}
+.fp-line-receipt-row strong {
+  color: #111111;
+  font-weight: 700;
+  text-align: right;
+  white-space: nowrap;
+  flex: none;
+}
+.fp-line-receipt-footer {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #e5e7eb;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+  color: #9ca3af;
+}

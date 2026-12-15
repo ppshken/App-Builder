@@ -13,6 +13,7 @@ export type NotificationInput = {
   body: string;
   actionUrl?: string;
   lineFlex?: boolean;
+  lineFlexContents?: Record<string, unknown>;
 };
 
 export type NotificationResult = {
@@ -91,14 +92,22 @@ function safeHttpsUrl(url?: string): string {
   return "";
 }
 
-async function sendLineTarget(token: string, to: string, title: string, body: string, actionUrl: string, useFlex: boolean) {
+async function sendLineTarget(
+  token: string,
+  to: string,
+  title: string,
+  body: string,
+  actionUrl: string,
+  useFlex: boolean,
+  flexContents?: Record<string, unknown>
+) {
   const safeUrl = safeHttpsUrl(actionUrl);
   const messages = useFlex
     ? [
         {
           type: "flex",
           altText: `${title ? title + ": " : ""}${body}`.slice(0, 400),
-          contents: {
+          contents: flexContents || {
             type: "bubble",
             size: "mega",
             header: {
@@ -371,7 +380,7 @@ export async function sendChannelNotification(input: NotificationInput): Promise
   if (input.channel === "line") {
     for (const to of targets) {
       try {
-        await sendLineTarget(secret, to, title, body, actionUrl, !!input.lineFlex);
+        await sendLineTarget(secret, to, title, body, actionUrl, !!input.lineFlex, input.lineFlexContents);
         sent++;
       } catch (e) {
         failed++;

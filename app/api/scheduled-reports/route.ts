@@ -14,7 +14,7 @@ import {
   hydrateScheduledReport,
   withScheduledReportsPg,
 } from "@/lib/scheduled-reports";
-import type { ReportDateRange, ReportFormat, ScheduleKind } from "@/lib/scheduled-reports-types";
+import type { LineCardStyle, ReportDateRange, ReportFormat, ScheduleKind } from "@/lib/scheduled-reports-types";
 import { SystemRequestIdentity } from "@/lib/system-request-identity";
 import { getSystemRuntime } from "@/lib/system-runtime";
 import { NOTIFY_CHANNELS, type NotifyChannel } from "@/lib/workflow-config";
@@ -115,6 +115,11 @@ export async function POST(request: Request) {
       const customTemplate = typeof body.custom_template === "string" ? body.custom_template.slice(0, 3000) : "";
       const label = typeof body.label === "string" && body.label.trim() ? body.label.trim().slice(0, 140) : "ตัวอย่างรายงาน";
       const subject = typeof body.subject === "string" ? body.subject.trim().slice(0, 200) : label;
+      const lineCardStyle = (["receipt", "standard", "text"].includes(String(body.line_card_style))
+        ? String(body.line_card_style)
+        : "receipt") as LineCardStyle;
+      const lineCardBadge = typeof body.line_card_badge === "string" ? body.line_card_badge.trim().slice(0, 40) : "REPORT";
+      const lineCardColor = /^#[0-9a-f]{6}$/i.test(String(body.line_card_color || "")) ? String(body.line_card_color) : "#1DB446";
       const artifact = await withScheduledReportsPg(async (client) => {
         await ensureScheduledReportTables(client);
         return generateReportArtifact(client, {
@@ -129,6 +134,9 @@ export async function POST(request: Request) {
           group_column: groupColumn,
           custom_template: customTemplate,
           skip_if_empty: body.skip_if_empty === true,
+          line_card_style: lineCardStyle,
+          line_card_badge: lineCardBadge,
+          line_card_color: lineCardColor,
           format: "summary",
           channel: "line",
           secret_key: "",
@@ -152,6 +160,7 @@ export async function POST(request: Request) {
           ok: true,
           row_count: artifact.rowCount,
           summary_text: artifact.summaryText,
+          receipt_card: artifact.receiptCard,
           would_skip: body.skip_if_empty === true && artifact.rowCount === 0,
         },
         token,
@@ -192,6 +201,11 @@ export async function POST(request: Request) {
     const groupColumn = typeof body.group_column === "string" && IDENT.test(body.group_column.trim()) ? body.group_column.trim() : "";
     const customTemplate = typeof body.custom_template === "string" ? body.custom_template.slice(0, 3000) : "";
     const skipIfEmpty = body.skip_if_empty === true;
+    const lineCardStyle = (["receipt", "standard", "text"].includes(String(body.line_card_style))
+      ? String(body.line_card_style)
+      : "receipt") as LineCardStyle;
+    const lineCardBadge = typeof body.line_card_badge === "string" && body.line_card_badge.trim() ? body.line_card_badge.trim().slice(0, 40) : "REPORT";
+    const lineCardColor = /^#[0-9a-f]{6}$/i.test(String(body.line_card_color || "")) ? String(body.line_card_color) : "#1DB446";
     const enabled = body.enabled !== false;
     const now = Date.now();
     const nextRunAt = computeNextRunAt(scheduleKind, scheduleTime, scheduleDay, now);
@@ -202,9 +216,10 @@ export async function POST(request: Request) {
       await client.query(
         `INSERT INTO _scheduled_reports
           (id, app_id, label, table_name, slice_name, columns_json, date_column, date_range, group_column, custom_template, skip_if_empty,
+           line_card_style, line_card_badge, line_card_color,
            format, channel, secret_key, targets, subject,
            schedule_kind, schedule_time, schedule_day, enabled, next_run_at, created_by, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)`,
         [
           id,
           application.id,
@@ -217,6 +232,9 @@ export async function POST(request: Request) {
           groupColumn,
           customTemplate,
           skipIfEmpty ? 1 : 0,
+          lineCardStyle,
+          lineCardBadge,
+          lineCardColor,
           format,
           channel,
           secretKey,
@@ -290,15 +308,25 @@ export async function PUT(request: Request) {
       const customTemplate =
         typeof body.custom_template === "string" ? body.custom_template.slice(0, 3000) : cur.custom_template;
       const skipIfEmpty = typeof body.skip_if_empty === "boolean" ? body.skip_if_empty : cur.skip_if_empty;
+      const lineCardStyle = (["receipt", "standard", "text"].includes(String(body.line_card_style))
+        ? String(body.line_card_style)
+        : cur.line_card_style) as LineCardStyle;
+      const lineCardBadge =
+        typeof body.line_card_badge === "string" ? body.line_card_badge.trim().slice(0, 40) : cur.line_card_badge;
+      const lineCardColor =
+        typeof body.line_card_color === "string" && /^#[0-9a-f]{6}$/i.test(body.line_card_color.trim())
+          ? body.line_card_color.trim()
+          : cur.line_card_color;
       const enabled = typeof body.enabled === "boolean" ? body.enabled : cur.enabled;
       const nextRunAt = computeNextRunAt(scheduleKind, scheduleTime, scheduleDay, Date.now());
 
       await client.query(
         `UPDATE _scheduled_reports
          SET label=$1, columns_json=$2, date_column=$3, date_range=$4, group_column=$5, custom_template=$6, skip_if_empty=$7,
-             format=$8, channel=$9, secret_key=$10, targets=$11, subject=$12,
-             schedule_kind=$13, schedule_time=$14, schedule_day=$15, enabled=$16, next_run_at=$17
-         WHERE id=$18 AND app_id=$19`,
+             line_card_style=$8, line_card_badge=$9, line_card_color=$10,
+             format=$11, channel=$12, secret_key=$13, targets=$14, subject=$15,
+             schedule_kind=$16, schedule_time=$17, schedule_day=$18, enabled=$19, next_run_at=$20
+         WHERE id=$21 AND app_id=$22`,
         [
           label,
           JSON.stringify(columns),
@@ -307,6 +335,9 @@ export async function PUT(request: Request) {
           groupColumn,
           customTemplate,
           skipIfEmpty ? 1 : 0,
+          lineCardStyle,
+          lineCardBadge,
+          lineCardColor,
           format,
           channel,
           secretKey,

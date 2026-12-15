@@ -7,8 +7,9 @@ import { AuthError } from "./auth-error";
 import { IDENT } from "./columns";
 import { systemDatabaseConfiguration } from "./database-config";
 import { evaluateExpression, references, type Value } from "./expression";
+import { buildLineReceiptFlexBubble, parseReceiptCard, type ReceiptCardModel } from "./line-receipt-card";
 import { parseNotifyTargets, resolveCentralSecret, sendChannelNotification } from "./notification-channels";
-import type { ReportDateRange, ReportFormat, ScheduleKind, ScheduledReportLog, ScheduledReportRecord } from "./scheduled-reports-types";
+import type { LineCardStyle, ReportDateRange, ReportFormat, ScheduleKind, ScheduledReportLog, ScheduledReportRecord } from "./scheduled-reports-types";
 import type { NotifyChannel } from "./workflow-config";
 
 export async function withScheduledReportsPg<T>(fn: (client: Client) => Promise<T>): Promise<T> {
@@ -57,7 +58,10 @@ export async function ensureScheduledReportTables(client: Client) {
       date_range TEXT NOT NULL DEFAULT 'all',
       group_column TEXT NOT NULL DEFAULT '',
       custom_template TEXT NOT NULL DEFAULT '',
-      skip_if_empty INTEGER NOT NULL DEFAULT 0
+      skip_if_empty INTEGER NOT NULL DEFAULT 0,
+      line_card_style TEXT NOT NULL DEFAULT 'receipt',
+      line_card_badge TEXT NOT NULL DEFAULT 'REPORT',
+      line_card_color TEXT NOT NULL DEFAULT '#1DB446'
     )
   `);
   await client.query(`ALTER TABLE _scheduled_reports ADD COLUMN IF NOT EXISTS date_column TEXT NOT NULL DEFAULT ''`);
@@ -65,6 +69,9 @@ export async function ensureScheduledReportTables(client: Client) {
   await client.query(`ALTER TABLE _scheduled_reports ADD COLUMN IF NOT EXISTS group_column TEXT NOT NULL DEFAULT ''`);
   await client.query(`ALTER TABLE _scheduled_reports ADD COLUMN IF NOT EXISTS custom_template TEXT NOT NULL DEFAULT ''`);
   await client.query(`ALTER TABLE _scheduled_reports ADD COLUMN IF NOT EXISTS skip_if_empty INTEGER NOT NULL DEFAULT 0`);
+  await client.query(`ALTER TABLE _scheduled_reports ADD COLUMN IF NOT EXISTS line_card_style TEXT NOT NULL DEFAULT 'receipt'`);
+  await client.query(`ALTER TABLE _scheduled_reports ADD COLUMN IF NOT EXISTS line_card_badge TEXT NOT NULL DEFAULT 'REPORT'`);
+  await client.query(`ALTER TABLE _scheduled_reports ADD COLUMN IF NOT EXISTS line_card_color TEXT NOT NULL DEFAULT '#1DB446'`);
   await client.query(`
     CREATE TABLE IF NOT EXISTS _scheduled_report_logs (
       id TEXT PRIMARY KEY,
@@ -100,6 +107,11 @@ export function hydrateScheduledReport(r: Record<string, unknown>): ScheduledRep
     group_column: typeof r.group_column === "string" && IDENT.test(r.group_column) ? r.group_column : "",
     custom_template: String(r.custom_template || ""),
     skip_if_empty: Number(r.skip_if_empty) === 1,
+    line_card_style: (["receipt", "standard", "text"].includes(String(r.line_card_style))
+      ? String(r.line_card_style)
+      : "receipt") as LineCardStyle,
+    line_card_badge: String(r.line_card_badge || "REPORT"),
+    line_card_color: /^#[0-9a-f]{6}$/i.test(String(r.line_card_color || "")) ? String(r.line_card_color) : "#1DB446",
     format: (["xlsx", "csv", "summary"].includes(String(r.format)) ? String(r.format) : "xlsx") as ReportFormat,
     channel: (["email", "line", "telegram"].includes(String(r.channel)) ? String(r.channel) : "email") as NotifyChannel,
     secret_key: String(r.secret_key || ""),
@@ -177,6 +189,7 @@ type ReportArtifact = {
   rowCount: number;
   summaryText: string;
   summaryHtml: string;
+  receiptCard: ReceiptCardModel;
 };
 
 function escapeHtml(s: string) {
@@ -532,6 +545,15 @@ export async function generateReportArtifact(client: Client, report: ScheduledRe
         .trim()
     : defaultSummaryText;
 
+  const receiptCard = parseReceiptCard(summaryText, {
+    badge: report.line_card_badge || "REPORT",
+    accentColor: report.line_card_color || "#1DB446",
+    title: report.subject || report.label,
+    subtitle: `${periodLabel} · ${rowCount.toLocaleString("th-TH")} รายการ`,
+    footerLeft: "อัปเดตเมื่อ",
+    footerRight: timeStamp,
+  });
+
   const summaryHtml = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Tahoma, sans-serif; max-width: 640px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
       <div style="background: #0f766e; color: #ffffff; padding: 16px 20px;">
@@ -589,7 +611,7 @@ export async function generateReportArtifact(client: Client, report: ScheduledRe
   const baseName = `${safeFileSlug(report.label)}_${dateStamp}`;
 
   if (report.format === "summary") {
-    return { filename: `${baseName}.txt`, mimeType: "text/plain; charset=utf-8", buffer: null, rowCount, summaryText, summaryHtml };
+    return { filename: `${baseName}.txt`, mimeType: "text/plain; charset=utf-8", buffer: null, rowCount, summaryText, summaryHtml, receiptCard };
   }
 
   if (report.format === "csv") {
@@ -602,7 +624,7 @@ export async function generateReportArtifact(client: Client, report: ScheduledRe
       ...rows.map((r) => cols.map((c) => escCsv(r[c.name])).join(",")),
     ];
     const buf = Buffer.from("\uFEFF" + lines.join("\r\n"), "utf8");
-    return { filename: `${baseName}.csv`, mimeType: "text/csv; charset=utf-8", buffer: buf, rowCount, summaryText, summaryHtml };
+    return { filename: `${baseName}.csv`, mimeType: "text/csv; charset=utf-8", buffer: buf, rowCount, summaryText, summaryHtml, receiptCard };
   }
 
   // Default: Excel (.xlsx) via ExcelJS
@@ -634,6 +656,7 @@ export async function generateReportArtifact(client: Client, report: ScheduledRe
     rowCount,
     summaryText,
     summaryHtml,
+    receiptCard,
   };
 }
 
@@ -857,13 +880,16 @@ export async function executeScheduledReport(reportId: string, appId?: string) {
       } else if (report.channel === "telegram" && artifact.buffer) {
         await sendTelegramDocument(secret, targets, artifact.summaryText, artifact.filename, artifact.buffer, artifact.mimeType);
       } else {
+        const useLineFlex = report.channel === "line" && report.line_card_style !== "text";
+        const useReceipt = report.channel === "line" && report.line_card_style === "receipt";
         const res = await sendChannelNotification({
           channel: report.channel,
           secretKey: report.secret_key,
           targets,
           title: subject,
           body: artifact.summaryText,
-          lineFlex: report.channel === "line",
+          lineFlex: useLineFlex,
+          ...(useReceipt ? { lineFlexContents: buildLineReceiptFlexBubble(artifact.receiptCard) } : {}),
         });
         if (!res.ok) throw new Error(res.errors[0] || "ส่งรายงานไม่สำเร็จ");
       }

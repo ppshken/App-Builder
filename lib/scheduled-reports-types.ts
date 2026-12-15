@@ -3,6 +3,7 @@ import type { NotifyChannel } from "./workflow-config";
 export type ReportFormat = "xlsx" | "csv" | "summary";
 export type ScheduleKind = "daily" | "weekly" | "monthly" | "interval";
 export type ReportDateRange = "all" | "today" | "yesterday" | "this_week" | "last_7_days" | "this_month" | "last_month";
+export type LineCardStyle = "receipt" | "standard" | "text";
 
 export type ScheduledReportRecord = {
   id: string;
@@ -16,6 +17,9 @@ export type ScheduledReportRecord = {
   group_column: string;
   custom_template: string;
   skip_if_empty: boolean;
+  line_card_style: LineCardStyle;
+  line_card_badge: string;
+  line_card_color: string;
   format: ReportFormat;
   channel: NotifyChannel;
   secret_key: string;
@@ -47,6 +51,12 @@ export const REPORT_FORMATS: Record<ReportFormat, string> = {
   xlsx: "ไฟล์ Excel (.xlsx)",
   csv: "ไฟล์ CSV (.csv)",
   summary: "สรุปยอดข้อความ / การ์ด",
+};
+
+export const LINE_CARD_STYLES: Record<LineCardStyle, string> = {
+  receipt: "การ์ดใบเสร็จ (Receipt · ซ้าย–ขวา)",
+  standard: "การ์ดมาตรฐาน (หัวแถบสี)",
+  text: "ข้อความธรรมดา (Text)",
 };
 
 export const REPORT_DATE_RANGES: Record<ReportDateRange, string> = {

@@ -4,16 +4,19 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import type { Column } from "@/lib/columns";
 import {
+  LINE_CARD_STYLES,
   REPORT_DATE_RANGES,
   REPORT_FORMATS,
   SCHEDULE_KINDS,
   WEEKDAYS_TH,
+  type LineCardStyle,
   type ReportDateRange,
   type ReportFormat,
   type ScheduleKind,
   type ScheduledReportLog,
   type ScheduledReportRecord,
 } from "@/lib/scheduled-reports-types";
+import type { ReceiptCardModel } from "@/lib/line-receipt-card";
 import { NOTIFY_CHANNELS, type NotifyChannel } from "@/lib/workflow-config";
 import Icon from "./Icon";
 import "./feature-panels.css";
@@ -45,11 +48,19 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
   const [groupColumn, setGroupColumn] = useState("");
   const [customTemplate, setCustomTemplate] = useState("");
   const [skipIfEmpty, setSkipIfEmpty] = useState(false);
+  const [lineCardStyle, setLineCardStyle] = useState<LineCardStyle>("receipt");
+  const [lineCardBadge, setLineCardBadge] = useState("REPORT");
+  const [lineCardColor, setLineCardColor] = useState("#1DB446");
   const [showVirtualCols, setShowVirtualCols] = useState(false);
   const [dynOp, setDynOp] = useState<"group" | "sum" | "avg" | "min" | "max" | "count">("group");
   const [dynCol, setDynCol] = useState("");
   const [previewBusy, setPreviewBusy] = useState(false);
-  const [previewData, setPreviewData] = useState<{ row_count: number; summary_text: string; would_skip: boolean } | null>(null);
+  const [previewData, setPreviewData] = useState<{
+    row_count: number;
+    summary_text: string;
+    receipt_card?: ReceiptCardModel;
+    would_skip: boolean;
+  } | null>(null);
   const [previewErr, setPreviewErr] = useState("");
   const [format, setFormat] = useState<ReportFormat>("xlsx");
   const [channel, setChannel] = useState<NotifyChannel>("email");
@@ -106,6 +117,9 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
     setGroupColumn("");
     setCustomTemplate("");
     setSkipIfEmpty(false);
+    setLineCardStyle("receipt");
+    setLineCardBadge("REPORT");
+    setLineCardColor("#1DB446");
     setShowVirtualCols(false);
     setPreviewData(null);
     setPreviewErr("");
@@ -133,6 +147,9 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
     setGroupColumn(item.group_column || "");
     setCustomTemplate(item.custom_template || "");
     setSkipIfEmpty(Boolean(item.skip_if_empty));
+    setLineCardStyle(item.line_card_style || "receipt");
+    setLineCardBadge(item.line_card_badge || "REPORT");
+    setLineCardColor(item.line_card_color || "#1DB446");
     const itemTable = tables.find((t) => t.name === item.table_name);
     const hasSelectedVirtual = (itemTable?.columns || []).some((c) => c.is_virtual && item.columns.includes(c.name));
     setShowVirtualCols(hasSelectedVirtual);
@@ -165,6 +182,9 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
         group_column: groupColumn,
         custom_template: customTemplate,
         skip_if_empty: skipIfEmpty,
+        line_card_style: lineCardStyle,
+        line_card_badge: lineCardBadge.trim() || "REPORT",
+        line_card_color: lineCardColor,
         format,
         channel,
         secret_key: secretKey.trim(),
@@ -211,6 +231,9 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
           group_column: groupColumn,
           custom_template: customTemplate,
           skip_if_empty: skipIfEmpty,
+          line_card_style: lineCardStyle,
+          line_card_badge: lineCardBadge.trim() || "REPORT",
+          line_card_color: lineCardColor,
         }),
       });
       const d = await r.json().catch(() => ({}));
@@ -218,6 +241,7 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
       setPreviewData({
         row_count: Number(d.row_count || 0),
         summary_text: String(d.summary_text || ""),
+        receipt_card: d.receipt_card as ReceiptCardModel | undefined,
         would_skip: Boolean(d.would_skip),
       });
     } catch (e) {
@@ -625,19 +649,53 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
                       ปิดตัวอย่าง
                     </button>
                   </div>
-                  <pre
-                    style={{
-                      margin: 0,
-                      whiteSpace: "pre-wrap",
-                      wordBreak: "break-word",
-                      fontFamily: "inherit",
-                      fontSize: 13,
-                      lineHeight: 1.55,
-                      color: "var(--ink)",
-                    }}
-                  >
-                    {previewData.summary_text}
-                  </pre>
+                  {channel === "line" && lineCardStyle === "receipt" && previewData.receipt_card ? (
+                    <div className="fp-line-receipt-stage">
+                      <div className="fp-line-receipt-card">
+                        <div className="fp-line-receipt-badge" style={{ color: previewData.receipt_card.accentColor }}>
+                          {previewData.receipt_card.badge}
+                        </div>
+                        <div className="fp-line-receipt-title">{previewData.receipt_card.title}</div>
+                        {previewData.receipt_card.subtitle && (
+                          <div className="fp-line-receipt-sub">{previewData.receipt_card.subtitle}</div>
+                        )}
+                        {previewData.receipt_card.sections.map((sec, si) => (
+                          <div key={si} className="fp-line-receipt-sec">
+                            {sec.map((item, ii) =>
+                              item.kind === "heading" ? (
+                                <div key={ii} className="fp-line-receipt-heading">{item.text}</div>
+                              ) : (
+                                <div key={ii} className="fp-line-receipt-row">
+                                  <span>{item.left}</span>
+                                  <strong>{item.right}</strong>
+                                </div>
+                              )
+                            )}
+                          </div>
+                        ))}
+                        {(previewData.receipt_card.footerLeft || previewData.receipt_card.footerRight) && (
+                          <div className="fp-line-receipt-footer">
+                            <span>{previewData.receipt_card.footerLeft}</span>
+                            <span>{previewData.receipt_card.footerRight}</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <pre
+                      style={{
+                        margin: 0,
+                        whiteSpace: "pre-wrap",
+                        wordBreak: "break-word",
+                        fontFamily: "inherit",
+                        fontSize: 13,
+                        lineHeight: 1.55,
+                        color: "var(--ink)",
+                      }}
+                    >
+                      {previewData.summary_text}
+                    </pre>
+                  )}
                 </div>
               )}
             </div>
@@ -711,6 +769,49 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
               <label>หัวข้ออีเมล / การ์ดสรุป</label>
               <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="เว้นว่างเพื่อใช้ชื่อรายงาน" />
             </div>
+
+            {channel === "line" && (
+              <div className="fp-grid-3" style={{ marginTop: 8 }}>
+                <div className="field">
+                  <label>รูปแบบการ์ด LINE</label>
+                  <select value={lineCardStyle} onChange={(e) => setLineCardStyle(e.target.value as LineCardStyle)}>
+                    {(Object.entries(LINE_CARD_STYLES) as [LineCardStyle, string][]).map(([k, v]) => (
+                      <option key={k} value={k}>{v}</option>
+                    ))}
+                  </select>
+                </div>
+                {lineCardStyle === "receipt" && (
+                  <>
+                    <div className="field">
+                      <label>ป้ายหัวการ์ด (Eyebrow)</label>
+                      <input
+                        value={lineCardBadge}
+                        maxLength={40}
+                        onChange={(e) => setLineCardBadge(e.target.value)}
+                        placeholder="เช่น REPORT หรือ รายงานประจำวัน"
+                      />
+                    </div>
+                    <div className="field">
+                      <label>สีป้ายหัวการ์ด</label>
+                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        <input
+                          type="color"
+                          style={{ width: 42, padding: 2, height: 36 }}
+                          value={/^#[0-9a-f]{6}$/i.test(lineCardColor) ? lineCardColor : "#1DB446"}
+                          onChange={(e) => setLineCardColor(e.target.value)}
+                        />
+                        <input
+                          value={lineCardColor}
+                          maxLength={7}
+                          onChange={(e) => setLineCardColor(e.target.value)}
+                          placeholder="#1DB446"
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="fp-form-group">
