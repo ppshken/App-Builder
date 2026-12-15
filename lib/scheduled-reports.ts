@@ -7,7 +7,7 @@ import { AuthError } from "./auth-error";
 import { IDENT } from "./columns";
 import { systemDatabaseConfiguration } from "./database-config";
 import { parseNotifyTargets, resolveCentralSecret, sendChannelNotification } from "./notification-channels";
-import type { ReportFormat, ScheduleKind, ScheduledReportLog, ScheduledReportRecord } from "./scheduled-reports-types";
+import type { ReportDateRange, ReportFormat, ScheduleKind, ScheduledReportLog, ScheduledReportRecord } from "./scheduled-reports-types";
 import type { NotifyChannel } from "./workflow-config";
 
 export async function withScheduledReportsPg<T>(fn: (client: Client) => Promise<T>): Promise<T> {
@@ -51,9 +51,19 @@ export async function ensureScheduledReportTables(client: Client) {
       last_status TEXT NOT NULL DEFAULT '',
       last_error TEXT NOT NULL DEFAULT '',
       created_by INTEGER NOT NULL DEFAULT 0,
-      created_at BIGINT NOT NULL DEFAULT 0
+      created_at BIGINT NOT NULL DEFAULT 0,
+      date_column TEXT NOT NULL DEFAULT '',
+      date_range TEXT NOT NULL DEFAULT 'all',
+      group_column TEXT NOT NULL DEFAULT '',
+      custom_template TEXT NOT NULL DEFAULT '',
+      skip_if_empty INTEGER NOT NULL DEFAULT 0
     )
   `);
+  await client.query(`ALTER TABLE _scheduled_reports ADD COLUMN IF NOT EXISTS date_column TEXT NOT NULL DEFAULT ''`);
+  await client.query(`ALTER TABLE _scheduled_reports ADD COLUMN IF NOT EXISTS date_range TEXT NOT NULL DEFAULT 'all'`);
+  await client.query(`ALTER TABLE _scheduled_reports ADD COLUMN IF NOT EXISTS group_column TEXT NOT NULL DEFAULT ''`);
+  await client.query(`ALTER TABLE _scheduled_reports ADD COLUMN IF NOT EXISTS custom_template TEXT NOT NULL DEFAULT ''`);
+  await client.query(`ALTER TABLE _scheduled_reports ADD COLUMN IF NOT EXISTS skip_if_empty INTEGER NOT NULL DEFAULT 0`);
   await client.query(`
     CREATE TABLE IF NOT EXISTS _scheduled_report_logs (
       id TEXT PRIMARY KEY,
@@ -82,6 +92,13 @@ export function hydrateScheduledReport(r: Record<string, unknown>): ScheduledRep
     table_name: String(r.table_name || ""),
     slice_name: String(r.slice_name || ""),
     columns,
+    date_column: typeof r.date_column === "string" && IDENT.test(r.date_column) ? r.date_column : "",
+    date_range: (["all", "today", "yesterday", "this_week", "last_7_days", "this_month", "last_month"].includes(String(r.date_range))
+      ? String(r.date_range)
+      : "all") as ReportDateRange,
+    group_column: typeof r.group_column === "string" && IDENT.test(r.group_column) ? r.group_column : "",
+    custom_template: String(r.custom_template || ""),
+    skip_if_empty: Number(r.skip_if_empty) === 1,
     format: (["xlsx", "csv", "summary"].includes(String(r.format)) ? String(r.format) : "xlsx") as ReportFormat,
     channel: (["email", "line", "telegram"].includes(String(r.channel)) ? String(r.channel) : "email") as NotifyChannel,
     secret_key: String(r.secret_key || ""),
@@ -170,32 +187,165 @@ function safeFileSlug(s: string) {
   return (clean || "report").slice(0, 60);
 }
 
+function formatDateTh(iso: string) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso.slice(8, 10)}-${iso.slice(5, 7)}-${iso.slice(0, 4)}` : iso;
+}
+
+function isoDateUtc(y: number, m: number, d: number) {
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+}
+
+function computeReportDateRange(range: ReportDateRange, nowMs = Date.now()): { start: string; end: string; label: string } | null {
+  if (!range || range === "all") return null;
+  const th = new Date(nowMs + 7 * 3600_000);
+  const y = th.getUTCFullYear();
+  const m = th.getUTCMonth() + 1;
+  const d = th.getUTCDate();
+  const dow = th.getUTCDay();
+
+  if (range === "today") {
+    const s = isoDateUtc(y, m, d);
+    return { start: s, end: s, label: `วันนี้ (${formatDateTh(s)})` };
+  }
+  if (range === "yesterday") {
+    const s = isoDateUtc(y, m, d - 1);
+    return { start: s, end: s, label: `เมื่อวาน (${formatDateTh(s)})` };
+  }
+  if (range === "this_week") {
+    const offset = dow === 0 ? 6 : dow - 1;
+    const start = isoDateUtc(y, m, d - offset);
+    const end = isoDateUtc(y, m, d - offset + 6);
+    return { start, end, label: `สัปดาห์นี้ (${formatDateTh(start)} – ${formatDateTh(end)})` };
+  }
+  if (range === "last_7_days") {
+    const start = isoDateUtc(y, m, d - 6);
+    const end = isoDateUtc(y, m, d);
+    return { start, end, label: `7 วันล่าสุด (${formatDateTh(start)} – ${formatDateTh(end)})` };
+  }
+  if (range === "this_month") {
+    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const start = isoDateUtc(y, m, 1);
+    const end = isoDateUtc(y, m, lastDay);
+    return { start, end, label: `เดือนนี้ (${formatDateTh(start)} – ${formatDateTh(end)})` };
+  }
+  if (range === "last_month") {
+    const prevY = m === 1 ? y - 1 : y;
+    const prevM = m === 1 ? 12 : m - 1;
+    const lastDay = new Date(Date.UTC(prevY, prevM, 0)).getUTCDate();
+    const start = isoDateUtc(prevY, prevM, 1);
+    const end = isoDateUtc(prevY, prevM, lastDay);
+    return { start, end, label: `เดือนที่แล้ว (${formatDateTh(start)} – ${formatDateTh(end)})` };
+  }
+  return null;
+}
+
 export async function generateReportArtifact(client: Client, report: ScheduledReportRecord): Promise<ReportArtifact> {
   if (!IDENT.test(report.table_name)) throw new AuthError("ชื่อตารางรายงานไม่ถูกต้อง", 400);
   const colRes = await client.query(
-    `SELECT name, label, type, is_virtual FROM _columns WHERE table_name = $1 ORDER BY pos, id`,
+    `SELECT name, label, type, is_virtual, ref_table FROM _columns WHERE table_name = $1 ORDER BY pos, id`,
     [report.table_name]
   );
-  const physCols = colRes.rows
+  type PhysCol = { name: string; label: string; type: string; ref_table: string };
+  const physCols: PhysCol[] = colRes.rows
     .filter((r) => Number(r.is_virtual) === 0)
-    .map((r) => ({ name: String(r.name), label: String(r.label || r.name), type: String(r.type || "text") }));
+    .map((r) => ({
+      name: String(r.name),
+      label: String(r.label || r.name),
+      type: String(r.type || "text"),
+      ref_table: String(r.ref_table || ""),
+    }));
   if (!physCols.length) throw new AuthError(`ไม่พบคอลัมน์ในตาราง ${report.table_name}`, 404);
 
   const selectedCols = report.columns.length
-    ? report.columns
-        .map((n) => physCols.find((c) => c.name === n))
-        .filter((c): c is { name: string; label: string; type: string } => !!c)
+    ? report.columns.map((n) => physCols.find((c) => c.name === n)).filter((c): c is PhysCol => !!c)
     : physCols;
   const cols = selectedCols.length ? selectedCols : physCols;
 
-  const selectSql = ["id", ...cols.map((c) => c.name)].map((n) => `"${n}"`).join(", ");
-  const dataRes = await client.query(`SELECT ${selectSql} FROM "t_${report.table_name}" ORDER BY id DESC LIMIT 5000`);
+  const dateCol =
+    report.date_column && report.date_range !== "all"
+      ? physCols.find((c) => c.name === report.date_column && ["date", "datetime"].includes(c.type))
+      : undefined;
+  const groupCol = report.group_column ? physCols.find((c) => c.name === report.group_column) : undefined;
+
+  const selectNames = [...new Set(["id", ...cols.map((c) => c.name), ...(groupCol ? [groupCol.name] : [])])];
+  const selectSql = selectNames.map((n) => `"${n}"`).join(", ");
+
+  const dateWindow = dateCol ? computeReportDateRange(report.date_range) : null;
+  let whereSql = "";
+  const queryParams: unknown[] = [];
+  if (dateCol && dateWindow) {
+    if (dateCol.type === "datetime") {
+      whereSql = ` WHERE "${dateCol.name}" >= $1 AND "${dateCol.name}" <= $2`;
+      queryParams.push(`${dateWindow.start}T00:00:00.000+07:00`, `${dateWindow.end}T23:59:59.999+07:00`);
+    } else {
+      whereSql = ` WHERE "${dateCol.name}" >= $1 AND "${dateCol.name}" <= $2`;
+      queryParams.push(dateWindow.start, dateWindow.end);
+    }
+  }
+
+  const dataRes = await client.query(
+    `SELECT ${selectSql} FROM "t_${report.table_name}"${whereSql} ORDER BY id DESC LIMIT 5000`,
+    queryParams
+  );
   const rows = dataRes.rows as Record<string, unknown>[];
   const rowCount = rows.length;
 
   const thNow = new Date(Date.now() + 7 * 3600_000);
   const dateStamp = `${thNow.getUTCFullYear()}-${String(thNow.getUTCMonth() + 1).padStart(2, "0")}-${String(thNow.getUTCDate()).padStart(2, "0")}`;
-  const timeStamp = `${dateStamp} ${String(thNow.getUTCHours()).padStart(2, "0")}:${String(thNow.getUTCMinutes()).padStart(2, "0")} น.`;
+  const timeOnly = `${String(thNow.getUTCHours()).padStart(2, "0")}:${String(thNow.getUTCMinutes()).padStart(2, "0")} น.`;
+  const timeStamp = `${formatDateTh(dateStamp)} ${timeOnly}`;
+  const periodLabel = dateWindow ? dateWindow.label : "ข้อมูลทั้งหมด";
+
+  // Resolve labels for group_column (Ref or User)
+  const groupCounts: { label: string; count: number }[] = [];
+  if (groupCol && rows.length > 0) {
+    const labelMap = new Map<string, string>();
+    if (groupCol.type === "ref" && groupCol.ref_table && IDENT.test(groupCol.ref_table)) {
+      try {
+        const refCols = (
+          await client.query(
+            `SELECT name, is_label, is_virtual FROM _columns WHERE table_name = $1 ORDER BY is_label DESC, pos ASC, id ASC`,
+            [groupCol.ref_table]
+          )
+        ).rows;
+        const lblCol = refCols.find((c) => Number(c.is_virtual) === 0)?.name;
+        if (lblCol && IDENT.test(String(lblCol))) {
+          const refIds = [...new Set(rows.map((r) => r[groupCol.name]).filter((v) => v != null && v !== "").map(String))];
+          if (refIds.length) {
+            const refRes = await client.query(
+              `SELECT id::text AS k, "${String(lblCol)}"::text AS v FROM "t_${groupCol.ref_table}" WHERE id::text = ANY($1::text[])`,
+              [refIds]
+            );
+            for (const rr of refRes.rows) labelMap.set(String(rr.k), String(rr.v ?? rr.k));
+          }
+        }
+      } catch {
+        /* fallback to raw value */
+      }
+    } else if (groupCol.type === "user") {
+      try {
+        const uRes = await client.query(`SELECT id::text AS k, COALESCE(NULLIF(nickname,''), name) AS v FROM _users`);
+        for (const ur of uRes.rows) labelMap.set(String(ur.k), String(ur.v || ur.k));
+      } catch {
+        /* fallback to raw value */
+      }
+    }
+
+    const counts = new Map<string, number>();
+    for (const r of rows) {
+      const raw = r[groupCol.name];
+      const key = raw == null || raw === "" ? "ไม่ระบุ" : labelMap.get(String(raw)) || String(raw);
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+    const head = sorted.slice(0, 15).map(([label, count]) => ({ label, count }));
+    if (sorted.length > 15) {
+      const rest = sorted.slice(15).reduce((s, [, c]) => s + c, 0);
+      head.push({ label: "อื่นๆ", count: rest });
+    }
+    groupCounts.push(...head);
+  }
 
   // Compute numeric column sums for summary
   const numericTypes = new Set(["number", "decimal", "price", "percent", "rating"]);
@@ -222,23 +372,54 @@ export async function generateReportArtifact(client: Client, report: ScheduledRe
     return `${idx + 1}. ${snippet}`;
   });
 
-  const summaryText = [
+  const groupsBlock = groupCounts.length
+    ? groupCounts.map((g) => `• ${g.label}: ${g.count.toLocaleString("th-TH")} รายการ`).join("\n")
+    : "";
+  const totalsBlock = totals.length
+    ? totals.slice(0, 6).map((t) => `• ${t.label}: ${t.sum.toLocaleString("th-TH")}`).join("\n")
+    : "";
+  const recentBlock = previewLines.join("\n");
+
+  const defaultSummaryText = [
     `รายงาน: ${report.label}`,
-    `ข้อมูล ณ วันที่ ${timeStamp}`,
+    `ช่วงข้อมูล: ${periodLabel}`,
+    `อัปเดตเมื่อ: ${timeStamp}`,
     `จำนวนทั้งหมด: ${rowCount.toLocaleString("th-TH")} รายการ`,
-    ...(totals.length
-      ? ["", "สรุปผลรวม:", ...totals.slice(0, 5).map((t) => `• ${t.label}: ${t.sum.toLocaleString("th-TH")}`)]
-      : []),
-    ...(previewLines.length ? ["", "รายการล่าสุด:", ...previewLines] : []),
+    ...(groupCol && groupCounts.length ? ["", `สรุปแยกตาม ${groupCol.label}:`, groupsBlock] : []),
+    ...(totals.length ? ["", "สรุปผลรวม:", totalsBlock] : []),
+    ...(previewLines.length ? ["", "รายการล่าสุด:", recentBlock] : []),
   ].join("\n");
+
+  const summaryText = report.custom_template.trim()
+    ? report.custom_template
+        .replace(/\{\{\s*label\s*\}\}/gi, report.label)
+        .replace(/\{\{\s*date\s*\}\}/gi, formatDateTh(dateStamp))
+        .replace(/\{\{\s*time\s*\}\}/gi, timeOnly)
+        .replace(/\{\{\s*period\s*\}\}/gi, periodLabel)
+        .replace(/\{\{\s*count\s*\}\}/gi, rowCount.toLocaleString("th-TH"))
+        .replace(/\{\{\s*groups\s*\}\}/gi, groupsBlock || "—")
+        .replace(/\{\{\s*totals\s*\}\}/gi, totalsBlock || "—")
+        .replace(/\{\{\s*recent\s*\}\}/gi, recentBlock || "—")
+        .trim()
+    : defaultSummaryText;
 
   const summaryHtml = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Tahoma, sans-serif; max-width: 640px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
       <div style="background: #0f766e; color: #ffffff; padding: 16px 20px;">
         <div style="font-size: 17px; font-weight: 700;">${escapeHtml(report.subject || report.label)}</div>
-        <div style="font-size: 12px; opacity: 0.9; margin-top: 4px;">ข้อมูล ณ ${escapeHtml(timeStamp)} · ทั้งหมด ${rowCount.toLocaleString("th-TH")} รายการ</div>
+        <div style="font-size: 12px; opacity: 0.9; margin-top: 4px;">${escapeHtml(periodLabel)} · อัปเดต ${escapeHtml(timeStamp)} · ทั้งหมด ${rowCount.toLocaleString("th-TH")} รายการ</div>
       </div>
       <div style="padding: 18px 20px; color: #1e293b; font-size: 14px; line-height: 1.6;">
+        ${
+          groupCol && groupCounts.length
+            ? `<div style="margin-bottom: 14px; padding: 12px; background: #eff6ff; border-radius: 8px; border: 1px solid #bfdbfe;">
+                <strong style="color: #1d4ed8;">สรุปแยกตาม ${escapeHtml(groupCol.label)}</strong>
+                <ul style="margin: 6px 0 0; padding-left: 18px;">
+                  ${groupCounts.map((g) => `<li>${escapeHtml(g.label)}: <strong>${g.count.toLocaleString("th-TH")}</strong> รายการ</li>`).join("")}
+                </ul>
+              </div>`
+            : ""
+        }
         ${
           totals.length
             ? `<div style="margin-bottom: 14px; padding: 12px; background: #f0fdfa; border-radius: 8px; border: 1px solid #99f6e4;">
@@ -511,6 +692,18 @@ export async function executeScheduledReport(reportId: string, appId?: string) {
     try {
       const artifact = await generateReportArtifact(client, report);
       rowCount = artifact.rowCount;
+      if (report.skip_if_empty && rowCount === 0) {
+        const skipMsg = "ข้ามการส่งเนื่องจากไม่มีข้อมูลในช่วงที่กำหนด (0 รายการ)";
+        await client.query(
+          `UPDATE _scheduled_reports SET last_run_at = $1, next_run_at = $2, last_status = 'skipped', last_error = '' WHERE id = $3`,
+          [now, nextRun, report.id]
+        );
+        await client.query(
+          `INSERT INTO _scheduled_report_logs (id, report_id, app_id, status, row_count, message, created_at) VALUES ($1,$2,$3,'skipped',0,$4,$5)`,
+          [randomUUID(), report.id, report.app_id, skipMsg, now]
+        );
+        return { ok: true, row_count: 0, message: skipMsg, filename: artifact.filename };
+      }
       const targets = parseNotifyTargets(report.targets);
       if (!targets.length) throw new AuthError("ยังไม่ได้ระบุผู้รับรายงาน", 400);
       const secret = await resolveCentralSecret(report.secret_key);

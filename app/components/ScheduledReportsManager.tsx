@@ -4,9 +4,11 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import type { Column } from "@/lib/columns";
 import {
+  REPORT_DATE_RANGES,
   REPORT_FORMATS,
   SCHEDULE_KINDS,
   WEEKDAYS_TH,
+  type ReportDateRange,
   type ReportFormat,
   type ScheduleKind,
   type ScheduledReportLog,
@@ -38,6 +40,11 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
   const [label, setLabel] = useState("");
   const [tableName, setTableName] = useState(tables[0]?.name || "");
   const [columns, setColumns] = useState<string[]>([]);
+  const [dateColumn, setDateColumn] = useState("");
+  const [dateRange, setDateRange] = useState<ReportDateRange>("all");
+  const [groupColumn, setGroupColumn] = useState("");
+  const [customTemplate, setCustomTemplate] = useState("");
+  const [skipIfEmpty, setSkipIfEmpty] = useState(false);
   const [format, setFormat] = useState<ReportFormat>("xlsx");
   const [channel, setChannel] = useState<NotifyChannel>("email");
   const [secretKey, setSecretKey] = useState("RESEND_API_KEY");
@@ -70,6 +77,7 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
 
   const currentTable = tables.find((t) => t.name === tableName);
   const physCols = (currentTable?.columns || []).filter((c) => !c.is_virtual);
+  const dateCols = physCols.filter((c) => ["date", "datetime"].includes(c.type));
 
   function startCreate() {
     const first = tables[0];
@@ -78,6 +86,12 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
     setLabel(first ? `รายงาน${first.label}ประจำวัน` : "รายงานประจำวัน");
     setTableName(first?.name || "");
     setColumns([]);
+    const firstDateCol = (first?.columns || []).find((c) => !c.is_virtual && ["date", "datetime"].includes(c.type))?.name || "";
+    setDateColumn(firstDateCol);
+    setDateRange("all");
+    setGroupColumn("");
+    setCustomTemplate("");
+    setSkipIfEmpty(false);
     setFormat("xlsx");
     setChannel("email");
     setSecretKey("RESEND_API_KEY");
@@ -97,6 +111,11 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
     setLabel(item.label);
     setTableName(item.table_name);
     setColumns(item.columns);
+    setDateColumn(item.date_column || "");
+    setDateRange(item.date_range || "all");
+    setGroupColumn(item.group_column || "");
+    setCustomTemplate(item.custom_template || "");
+    setSkipIfEmpty(Boolean(item.skip_if_empty));
     setFormat(item.format);
     setChannel(item.channel);
     setSecretKey(item.secret_key);
@@ -119,6 +138,11 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
         ...(editing ? { id: editing.id } : { table_name: tableName }),
         label: label.trim(),
         columns,
+        date_column: dateRange === "all" ? "" : dateColumn,
+        date_range: dateRange,
+        group_column: groupColumn,
+        custom_template: customTemplate,
+        skip_if_empty: skipIfEmpty,
         format,
         channel,
         secret_key: secretKey.trim(),
@@ -276,7 +300,18 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
               {!editing && (
                 <div className="field">
                   <label>ตารางข้อมูล</label>
-                  <select value={tableName} onChange={(e) => { setTableName(e.target.value); setColumns([]); }}>
+                  <select
+                    value={tableName}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setTableName(next);
+                      setColumns([]);
+                      const nextTbl = tables.find((t) => t.name === next);
+                      const nextDateCol = (nextTbl?.columns || []).find((c) => !c.is_virtual && ["date", "datetime"].includes(c.type))?.name || "";
+                      setDateColumn(nextDateCol);
+                      setGroupColumn("");
+                    }}
+                  >
                     {tables.map((t) => (
                       <option key={t.name} value={t.name}>{t.label} ({t.name})</option>
                     ))}
@@ -302,6 +337,93 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
                   );
                 })}
               </div>
+            </div>
+            <div className="fp-grid-2" style={{ marginTop: 12 }}>
+              <div className="field">
+                <label>กรองช่วงเวลาของข้อมูล</label>
+                <select
+                  value={dateRange}
+                  onChange={(e) => {
+                    const next = e.target.value as ReportDateRange;
+                    setDateRange(next);
+                    if (next !== "all" && !dateColumn && dateCols[0]) setDateColumn(dateCols[0].name);
+                  }}
+                >
+                  {(Object.entries(REPORT_DATE_RANGES) as [ReportDateRange, string][]).map(([k, v]) => (
+                    <option key={k} value={k}>{v}</option>
+                  ))}
+                </select>
+              </div>
+              {dateRange !== "all" && (
+                <div className="field">
+                  <label>คอลัมน์วันที่ที่ใช้กรอง *</label>
+                  <select value={dateColumn} onChange={(e) => setDateColumn(e.target.value)}>
+                    <option value="">-- เลือกคอลัมน์วันที่ --</option>
+                    {dateCols.map((c) => (
+                      <option key={c.name} value={c.name}>{c.label} ({c.name})</option>
+                    ))}
+                  </select>
+                  {dateCols.length === 0 && (
+                    <small className="err">ตารางนี้ยังไม่มีคอลัมน์ชนิดวันที่ (date / datetime)</small>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="fp-grid-2" style={{ marginTop: 8 }}>
+              <div className="field">
+                <label>สรุปยอดแยกตามกลุ่ม (ไม่บังคับ)</label>
+                <select value={groupColumn} onChange={(e) => setGroupColumn(e.target.value)}>
+                  <option value="">ไม่แยกกลุ่ม</option>
+                  {physCols.map((c) => (
+                    <option key={c.name} value={c.name}>{c.label} ({c.name})</option>
+                  ))}
+                </select>
+                <small className="hint">เช่น ประเภทการตรวจ, สถานะ, หรือผู้ตรวจ (รองรับแสดงชื่อจากตาราง Ref และชื่อผู้ใช้)</small>
+              </div>
+              <div className="field" style={{ display: "flex", alignItems: "flex-end", paddingBottom: 6 }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={skipIfEmpty}
+                    onChange={(e) => setSkipIfEmpty(e.target.checked)}
+                  />
+                  <span>ไม่ส่งข้อความหากไม่มีข้อมูล (0 รายการ)</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="field" style={{ marginTop: 8 }}>
+              <label>ข้อความสรุปกำหนดเอง (ไม่บังคับ · เว้นว่างเพื่อใช้รูปแบบมาตรฐานอัตโนมัติ)</label>
+              <div className="fp-chip-grid" style={{ marginBottom: 6 }}>
+                {[
+                  ["{{label}}", "ชื่อรายงาน"],
+                  ["{{period}}", "ช่วงเวลา"],
+                  ["{{date}}", "วันที่"],
+                  ["{{time}}", "เวลา"],
+                  ["{{count}}", "จำนวนรายการ"],
+                  ["{{groups}}", "สรุปแยกตามกลุ่ม"],
+                  ["{{totals}}", "ผลรวมตัวเลข"],
+                  ["{{recent}}", "5 รายการล่าสุด"],
+                ].map(([token, desc]) => (
+                  <button
+                    key={token}
+                    type="button"
+                    className="fp-chip-check"
+                    style={{ cursor: "pointer" }}
+                    title={`แทรก ${desc}`}
+                    onClick={() => setCustomTemplate((prev) => (prev ? prev + (prev.endsWith("\n") || prev.endsWith(" ") ? "" : " ") + token : token))}
+                  >
+                    <span>+ {desc}</span>
+                  </button>
+                ))}
+              </div>
+              <textarea
+                rows={4}
+                value={customTemplate}
+                onChange={(e) => setCustomTemplate(e.target.value)}
+                placeholder={"ตัวอย่าง:\nสรุป {{label}} ({{period}})\nทั้งหมด {{count}} รายการ\n\nแยกตามกลุ่ม:\n{{groups}}"}
+              />
             </div>
           </div>
 

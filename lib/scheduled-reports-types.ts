@@ -2,6 +2,7 @@ import type { NotifyChannel } from "./workflow-config";
 
 export type ReportFormat = "xlsx" | "csv" | "summary";
 export type ScheduleKind = "daily" | "weekly" | "monthly" | "interval";
+export type ReportDateRange = "all" | "today" | "yesterday" | "this_week" | "last_7_days" | "this_month" | "last_month";
 
 export type ScheduledReportRecord = {
   id: string;
@@ -10,6 +11,11 @@ export type ScheduledReportRecord = {
   table_name: string;
   slice_name: string;
   columns: string[];
+  date_column: string;
+  date_range: ReportDateRange;
+  group_column: string;
+  custom_template: string;
+  skip_if_empty: boolean;
   format: ReportFormat;
   channel: NotifyChannel;
   secret_key: string;
@@ -41,6 +47,16 @@ export const REPORT_FORMATS: Record<ReportFormat, string> = {
   xlsx: "ไฟล์ Excel (.xlsx)",
   csv: "ไฟล์ CSV (.csv)",
   summary: "สรุปยอดข้อความ / การ์ด",
+};
+
+export const REPORT_DATE_RANGES: Record<ReportDateRange, string> = {
+  all: "ข้อมูลทั้งหมด (ไม่กรองวันที่)",
+  today: "เฉพาะวันนี้",
+  yesterday: "เฉพาะเมื่อวาน",
+  this_week: "สัปดาห์นี้ (จันทร์–อาทิตย์)",
+  last_7_days: "7 วันล่าสุด",
+  this_month: "เดือนนี้",
+  last_month: "เดือนที่แล้ว",
 };
 
 export const SCHEDULE_KINDS: Record<ScheduleKind, string> = {

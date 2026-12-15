@@ -14,7 +14,7 @@ import {
   hydrateScheduledReport,
   withScheduledReportsPg,
 } from "@/lib/scheduled-reports";
-import type { ReportFormat, ScheduleKind } from "@/lib/scheduled-reports-types";
+import type { ReportDateRange, ReportFormat, ScheduleKind } from "@/lib/scheduled-reports-types";
 import { SystemRequestIdentity } from "@/lib/system-request-identity";
 import { getSystemRuntime } from "@/lib/system-runtime";
 import { NOTIFY_CHANNELS, type NotifyChannel } from "@/lib/workflow-config";
@@ -127,6 +127,13 @@ export async function POST(request: Request) {
     const columns = Array.isArray(body.columns)
       ? [...new Set(body.columns.filter((c): c is string => typeof c === "string" && IDENT.test(c)))]
       : [];
+    const dateColumn = typeof body.date_column === "string" && IDENT.test(body.date_column.trim()) ? body.date_column.trim() : "";
+    const dateRange = (["all", "today", "yesterday", "this_week", "last_7_days", "this_month", "last_month"].includes(String(body.date_range))
+      ? String(body.date_range)
+      : "all") as ReportDateRange;
+    const groupColumn = typeof body.group_column === "string" && IDENT.test(body.group_column.trim()) ? body.group_column.trim() : "";
+    const customTemplate = typeof body.custom_template === "string" ? body.custom_template.slice(0, 3000) : "";
+    const skipIfEmpty = body.skip_if_empty === true;
     const enabled = body.enabled !== false;
     const now = Date.now();
     const nextRunAt = computeNextRunAt(scheduleKind, scheduleTime, scheduleDay, now);
@@ -136,9 +143,10 @@ export async function POST(request: Request) {
       const id = randomUUID();
       await client.query(
         `INSERT INTO _scheduled_reports
-          (id, app_id, label, table_name, slice_name, columns_json, format, channel, secret_key, targets, subject,
+          (id, app_id, label, table_name, slice_name, columns_json, date_column, date_range, group_column, custom_template, skip_if_empty,
+           format, channel, secret_key, targets, subject,
            schedule_kind, schedule_time, schedule_day, enabled, next_run_at, created_by, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
         [
           id,
           application.id,
@@ -146,6 +154,11 @@ export async function POST(request: Request) {
           tableName,
           typeof body.slice_name === "string" ? body.slice_name.trim() : "",
           JSON.stringify(columns),
+          dateColumn,
+          dateRange,
+          groupColumn,
+          customTemplate,
+          skipIfEmpty ? 1 : 0,
           format,
           channel,
           secretKey,
@@ -201,17 +214,41 @@ export async function PUT(request: Request) {
       const columns = Array.isArray(body.columns)
         ? [...new Set(body.columns.filter((c): c is string => typeof c === "string" && IDENT.test(c)))]
         : cur.columns;
+      const dateColumn =
+        body.date_column !== undefined
+          ? typeof body.date_column === "string" && IDENT.test(body.date_column.trim())
+            ? body.date_column.trim()
+            : ""
+          : cur.date_column;
+      const dateRange = (["all", "today", "yesterday", "this_week", "last_7_days", "this_month", "last_month"].includes(String(body.date_range))
+        ? String(body.date_range)
+        : cur.date_range) as ReportDateRange;
+      const groupColumn =
+        body.group_column !== undefined
+          ? typeof body.group_column === "string" && IDENT.test(body.group_column.trim())
+            ? body.group_column.trim()
+            : ""
+          : cur.group_column;
+      const customTemplate =
+        typeof body.custom_template === "string" ? body.custom_template.slice(0, 3000) : cur.custom_template;
+      const skipIfEmpty = typeof body.skip_if_empty === "boolean" ? body.skip_if_empty : cur.skip_if_empty;
       const enabled = typeof body.enabled === "boolean" ? body.enabled : cur.enabled;
       const nextRunAt = computeNextRunAt(scheduleKind, scheduleTime, scheduleDay, Date.now());
 
       await client.query(
         `UPDATE _scheduled_reports
-         SET label=$1, columns_json=$2, format=$3, channel=$4, secret_key=$5, targets=$6, subject=$7,
-             schedule_kind=$8, schedule_time=$9, schedule_day=$10, enabled=$11, next_run_at=$12
-         WHERE id=$13 AND app_id=$14`,
+         SET label=$1, columns_json=$2, date_column=$3, date_range=$4, group_column=$5, custom_template=$6, skip_if_empty=$7,
+             format=$8, channel=$9, secret_key=$10, targets=$11, subject=$12,
+             schedule_kind=$13, schedule_time=$14, schedule_day=$15, enabled=$16, next_run_at=$17
+         WHERE id=$18 AND app_id=$19`,
         [
           label,
           JSON.stringify(columns),
+          dateColumn,
+          dateRange,
+          groupColumn,
+          customTemplate,
+          skipIfEmpty ? 1 : 0,
           format,
           channel,
           secretKey,
