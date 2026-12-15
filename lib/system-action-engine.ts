@@ -1,6 +1,7 @@
 import {tableAccess,type AppAccess} from './access';
 import {traceAction} from './action-trace';
 import {actionPermission,communicationUrl,safeActionUrl,type ActionConfig,type ActionKind} from './action-config';
+import {appResourceUrl} from './pwa';
 import {applicationTable} from './application-context';
 import {AuthError} from './auth-error';
 import {IDENT,normalizeValue,type Column} from './columns';
@@ -30,7 +31,7 @@ type StoredAction={
 };
 
 const DATA_ACTION_KINDS=new Set(['set','add','copy','delete','add_to_table','execute_on_rows','call_webhook']);
-const SUPPORTED_KINDS=new Set(['set','modal_input','add_to_table','execute_on_rows','export_pdf','copy_text','open_map','call_webhook','add','copy','delete','grouped','automation','open_url','call','sms','email','open_view','edit_form','new_form','open_detail']);
+const SUPPORTED_KINDS=new Set(['set','modal_input','add_to_table','execute_on_rows','export_pdf','copy_text','open_map','open_file','call_webhook','add','copy','delete','grouped','automation','open_url','call','sms','email','open_view','edit_form','new_form','open_detail']);
 
 function canExecuteSystemAction(access:AppAccess,action:{name:string;table_name:string;kind:string}){
   const rights=tableAccess(access,action.table_name);
@@ -197,6 +198,23 @@ export async function executeSystemAction(
     const q=String(value??'').trim();
     if(!q)throw new AuthError('ไม่พบข้อมูลพิกัดหรือที่อยู่สำหรับเปิดแผนที่',422);
     return {ok:true,url:`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`,url_target:'_blank'};
+  }
+
+  if(action.kind==='open_file'){
+    const fileColName=typeof action.config.file_column==='string'?action.config.file_column.trim():'';
+    const fileCol=columns.find(c=>c.name===fileColName&&c.type==='file');
+    if(!fileCol)throw new AuthError('Action ยังไม่ได้เลือกคอลัมน์ชนิดไฟล์ที่ถูกต้อง',400);
+    const rawVal=row[fileCol.name];
+    const filePath=rawVal==null?'':String(rawVal).trim();
+    if(!filePath)throw new AuthError(`แถวนี้ยังไม่มีไฟล์ในคอลัมน์ "${fileCol.label}"`,422);
+    let url='';
+    if(/^\/api\/(files|images)\/[a-zA-Z0-9-]+(?:[?#]|$)/.test(filePath)){
+      url=appResourceUrl(filePath,context.application.id);
+    }else{
+      try{url=safeActionUrl(filePath);}
+      catch(error){throw new AuthError((error as Error).message,422);}
+    }
+    return {ok:true,url,url_target:action.config.url_target==='_self'?'_self':'_blank',message:await customToast()};
   }
 
   if(action.kind==='export_pdf'){

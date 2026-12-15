@@ -2,6 +2,13 @@
 import { useEffect, useId, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { chartGroups, chartSeriesGroups, chartSourceRows, rowLabel, type DataRow } from "@/lib/special-view-data";
 import type { ViewDisplay } from "@/lib/view-display";
+import type { Column } from "@/lib/columns";
+import type { DashboardAppliedFilter } from "./DashboardFilterBar";
+import { buildChartBucketFilter } from "@/lib/dashboard-seed-filters";
+import { runtimeJSON } from "@/lib/runtime-cache";
+import { dateLabel, dateTimeLabel } from "@/lib/datetime";
+import { appResourceUrl } from "@/lib/pwa";
+import { useAuth } from "./AuthProvider";
 import EditorDialog from "./EditorDialog";
 import Icon from "./Icon";
 import RecordLabel from "./RecordLabel";
@@ -107,20 +114,115 @@ function arcPath(cx: number, cy: number, r: number, startAngle: number, endAngle
 export default function ChartView({
   rows,
   d,
+  table,
+  slice,
+  previewEmail,
   onOpen,
   exportRef,
   hideExportButton,
   onCrossFilter,
+  onNavigateToView,
 }: {
   rows: DataRow[];
   d: Required<ViewDisplay>;
+  table?: string;
+  slice?: string;
+  previewEmail?: string;
   onOpen: (r: DataRow) => void;
   exportRef?: MutableRefObject<(() => void) | null>;
   hideExportButton?: boolean;
   onCrossFilter?: (group: { label: string; value: string }) => void;
+  onNavigateToView?: (groupFilter: DashboardAppliedFilter | null) => void;
 }) {
   const uid = useId().replace(/:/g, "");
+  const { application } = useAuth();
   const svgRef = useRef<SVGSVGElement>(null);
+  const [modalCols, setModalCols] = useState<Column[]>([]);
+  const [fieldUsers, setFieldUsers] = useState<{ id: number; name: string; nickname: string; username: string; avatar: string }[]>([]);
+
+  useEffect(() => {
+    if (!table) return;
+    let active = true;
+    runtimeJSON("/api/tables", previewEmail || "", 30000)
+      .then((list) => {
+        if (!active || !Array.isArray(list)) return;
+        const found = (list as { name: string; columns?: Column[] }[]).find((t) => t.name === table);
+        if (found && Array.isArray(found.columns)) setModalCols(found.columns);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [table, previewEmail]);
+
+  const isUserCategory = Boolean(d.chart_category && modalCols.some((c) => c.name === d.chart_category && c.type === "user"));
+  const isUserSeries = Boolean(d.chart_series && modalCols.some((c) => c.name === d.chart_series && c.type === "user"));
+
+  useEffect(() => {
+    if (!isUserCategory && !isUserSeries) return;
+    let active = true;
+    runtimeJSON("/api/field-users", previewEmail || "", 30000)
+      .then((list) => {
+        if (active && Array.isArray(list)) setFieldUsers(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isUserCategory, isUserSeries, previewEmail]);
+
+  const userMode = d.chart_user_display || "avatar_nickname_name";
+  const showUserAvatar = isUserCategory && ["avatar_nickname_name", "avatar_nickname", "avatar_name", "avatar"].includes(userMode);
+  const userAvatarOnly = isUserCategory && userMode === "avatar";
+
+  const userById = useMemo(() => {
+    const map = new Map<string, { id: number; name: string; nickname: string; username: string; avatar: string }>();
+    for (const u of fieldUsers) map.set(String(u.id), u);
+    return map;
+  }, [fieldUsers]);
+
+  const formatUserLabel = (u: { name: string; nickname: string; id: number }) => {
+    const nick = (u.nickname || "").trim();
+    const full = (u.name || "").trim();
+    if (userMode === "avatar_nickname" || userMode === "nickname") return nick || full || `ผู้ใช้ #${u.id}`;
+    if (userMode === "avatar_name" || userMode === "name") return full || nick || `ผู้ใช้ #${u.id}`;
+    return nick && full ? `${nick} · ${full}` : nick || full || `ผู้ใช้ #${u.id}`;
+  };
+
+  const displayRows = useMemo(() => {
+    if ((!isUserCategory && !isUserSeries) || !userById.size) return rows;
+    return rows.map((r) => {
+      let next = r;
+      if (isUserCategory && d.chart_category && r[d.chart_category] != null && r[d.chart_category] !== "") {
+        const u = userById.get(String(r[d.chart_category]));
+        if (u) {
+          next = {
+            ...next,
+            [d.chart_category + "__label"]: formatUserLabel(u),
+            [d.chart_category + "__avatar"]: u.avatar ? appResourceUrl(u.avatar, application) : "",
+          };
+        }
+      }
+      if (isUserSeries && d.chart_series && r[d.chart_series] != null && r[d.chart_series] !== "") {
+        const u = userById.get(String(r[d.chart_series]));
+        if (u) {
+          next = {
+            ...(next === r ? { ...r } : next),
+            [d.chart_series + "__label"]: formatUserLabel(u),
+          };
+        }
+      }
+      return next;
+    });
+  }, [rows, isUserCategory, isUserSeries, userById, d.chart_category, d.chart_series, userMode, application]);
+
+  const avatarForIds = (ids: number[], fallbackLabel: string): { avatar: string; initial: string } | null => {
+    if (!showUserAvatar || !d.chart_category || !ids.length) return null;
+    const first = displayRows.find((r) => r.id === ids[0]);
+    const avatar = first ? String(first[d.chart_category + "__avatar"] || "") : "";
+    const initial = (fallbackLabel || "?").trim().slice(0, 1).toUpperCase();
+    return { avatar, initial };
+  };
   const exportSvg = () => {
     const el = svgRef.current;
     if (!el) return;
@@ -141,18 +243,64 @@ export default function ChartView({
     };
   });
   const groups = useMemo(
-    () => chartGroups(rows, d),
-    [rows, d.chart_category, d.chart_value, d.chart_aggregate, d.chart_date_bucket, d.chart_sort, d.chart_limit, d.chart_other_bucket]
+    () => chartGroups(displayRows, d),
+    [displayRows, d.chart_category, d.chart_value, d.chart_aggregate, d.chart_date_bucket, d.chart_sort, d.chart_limit, d.chart_other_bucket]
   );
   const seriesData = useMemo(
-    () => (["stacked_bar", "grouped_bar"].includes(d.chart_type) && d.chart_series ? chartSeriesGroups(rows, d) : null),
-    [rows, d.chart_type, d.chart_category, d.chart_series, d.chart_value, d.chart_aggregate, d.chart_date_bucket, d.chart_sort, d.chart_limit]
+    () => (["stacked_bar", "grouped_bar"].includes(d.chart_type) && d.chart_series ? chartSeriesGroups(displayRows, d) : null),
+    [displayRows, d.chart_type, d.chart_category, d.chart_series, d.chart_value, d.chart_aggregate, d.chart_date_bucket, d.chart_sort, d.chart_limit]
   );
 
   const [selected, setSelected] = useState<{ label: string; ids: number[]; value: number; count: number } | null>(null);
   const [shown, setShown] = useState(100);
+  const [modalLayout, setModalLayout] = useState<"list" | "table" | "cards" | "compact">(d.chart_modal_layout || "list");
+  const [modalSearch, setModalSearch] = useState("");
+  const [modalExtraById, setModalExtraById] = useState<Record<number, DataRow> | null>(null);
+  const [modalLoadingExtra, setModalLoadingExtra] = useState(false);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [tooltip, setTooltip] = useState<TooltipState | null>(null);
+
+  useEffect(() => {
+    setModalLayout(d.chart_modal_layout || "list");
+  }, [d.chart_modal_layout]);
+
+  const activeModalColNames = useMemo(() => {
+    if (d.chart_modal_columns?.length) return d.chart_modal_columns;
+    if (!modalCols.length) return [];
+    const labelCol = modalCols.find((c) => c.is_label)?.name;
+    return modalCols
+      .filter((c) => c.name !== labelCol && !["image", "file", "signature", "longtext", "list"].includes(c.type))
+      .slice(0, 5)
+      .map((c) => c.name);
+  }, [d.chart_modal_columns, modalCols]);
+
+  useEffect(() => {
+    if (!selected || !table || modalLayout === "compact" || !activeModalColNames.length) return;
+    const sample = rows.find((r) => r.id === selected.ids[0]);
+    const missingCols = activeModalColNames.filter((col) => !sample || !(col in sample));
+    if (!missingCols.length) return;
+    let active = true;
+    setModalLoadingExtra(true);
+    const colsParam = [...new Set(activeModalColNames)].sort().join(",");
+    runtimeJSON(
+      `/api/view-data/${encodeURIComponent(table)}?slice=${encodeURIComponent(slice || "")}&columns=${encodeURIComponent(colsParam)}`,
+      previewEmail || "",
+      15000
+    )
+      .then((j) => {
+        if (!active || !Array.isArray(j?.rows)) return;
+        const map: Record<number, DataRow> = {};
+        for (const r of j.rows as DataRow[]) map[r.id] = r;
+        setModalExtraById(map);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setModalLoadingExtra(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selected, table, slice, previewEmail, modalLayout, activeModalColNames.join(","), rows]);
 
   const palette = useMemo(() => {
     const base = PALETTES[d.chart_palette || "vibrant"] || PALETTES.vibrant;
@@ -235,13 +383,22 @@ export default function ChartView({
     setHoveredIdx(null);
   };
   const openGroup = (g: { label: string; ids: number[]; value: number; count: number }) => {
+    const firstRow = g.ids.length ? rows.find((r) => r.id === g.ids[0]) : undefined;
     if (onCrossFilter && d.chart_category) {
-      const firstRow = g.ids.length ? rows.find((r) => r.id === g.ids[0]) : undefined;
       const rawVal = firstRow && firstRow[d.chart_category] != null ? String(firstRow[d.chart_category]) : g.label;
       onCrossFilter({ label: g.label, value: rawVal });
       return;
     }
+    if (d.chart_click_mode === "view" && onNavigateToView) {
+      const groupFilter = buildChartBucketFilter(d.chart_category, d.chart_date_bucket, g.label, firstRow);
+      if (groupFilter) {
+        onNavigateToView(groupFilter);
+        return;
+      }
+    }
     setShown(100);
+    setModalSearch("");
+    setModalLayout(d.chart_modal_layout || "list");
     setSelected(g);
   };
 
@@ -500,10 +657,10 @@ export default function ChartView({
     // 6. HORIZONTAL BAR
     if (d.chart_type === "horizontal") {
       const maxVal = Math.max(1, ...groups.map((g) => Math.abs(g.value)), targetVal ?? 0);
-      const slot = Math.max(30, (H - 36) / groups.length);
+      const slot = Math.max(showUserAvatar ? 36 : 30, (H - 36) / groups.length);
       const totalH = Math.max(H, 36 + groups.length * slot);
       const barH = Math.min(26, Math.max(12, slot - 10));
-      const leftPad = 156, rightPad = 92, trackW = W - leftPad - rightPad;
+      const leftPad = showUserAvatar ? (userAvatarOnly ? 44 : 184) : 156, rightPad = 92, trackW = W - leftPad - rightPad;
       return (
         <svg ref={svgRef} className="is-cartesian" role="img" aria-label="กราฟแท่งแนวนอน" viewBox={`0 0 ${W} ${totalH}`} style={{ height: totalH }}>
           <defs>
@@ -513,6 +670,14 @@ export default function ChartView({
                 <stop offset="100%" stopColor={d.chart_palette === "monochrome" ? singleColor : colorAt(i)} />
               </linearGradient>
             ))}
+            {showUserAvatar && groups.map((g, i) => {
+              const y0 = 20 + i * slot + (slot - barH) / 2;
+              return (
+                <clipPath key={`hc-${i}`} id={`hclip-${uid}-${i}`}>
+                  <circle cx={leftPad - 20} cy={y0 + barH / 2} r={12} />
+                </clipPath>
+              );
+            })}
           </defs>
           {targetVal !== null && targetVal > 0 && (
             <g>
@@ -537,9 +702,28 @@ export default function ChartView({
                 onMouseLeave={hideTip}
                 onClick={() => openGroup(g)}
               >
-                <text x={leftPad - 10} y={y0 + barH / 2} textAnchor="end" dominantBaseline="central" fill="var(--ink, #1e293b)" fontSize={12}>
-                  {g.label.length > 20 ? g.label.slice(0, 19) + "…" : g.label}
-                </text>
+                {showUserAvatar && (() => {
+                  const av = avatarForIds(g.ids, g.label);
+                  if (!av) return null;
+                  const acx = leftPad - 20;
+                  const acy = y0 + barH / 2;
+                  return av.avatar ? (
+                    <g>
+                      <circle cx={acx} cy={acy} r={12.5} fill="var(--input, #f1f5f9)" stroke="var(--line, #e2e8f0)" strokeWidth={1} />
+                      <image href={av.avatar} x={acx - 12} y={acy - 12} width={24} height={24} preserveAspectRatio="xMidYMid slice" clipPath={`url(#hclip-${uid}-${i})`} />
+                    </g>
+                  ) : (
+                    <g>
+                      <circle cx={acx} cy={acy} r={12} fill={c} fillOpacity={0.18} stroke={c} strokeWidth={1.2} />
+                      <text x={acx} y={acy} textAnchor="middle" dominantBaseline="central" fill={c} fontSize={11} fontWeight={700}>{av.initial}</text>
+                    </g>
+                  );
+                })()}
+                {!userAvatarOnly && (
+                  <text x={showUserAvatar ? leftPad - 38 : leftPad - 10} y={y0 + barH / 2} textAnchor="end" dominantBaseline="central" fill="var(--ink, #1e293b)" fontSize={12}>
+                    {g.label.length > 20 ? g.label.slice(0, 19) + "…" : g.label}
+                  </text>
+                )}
                 <rect x={leftPad} y={y0} width={trackW} height={barH} rx={Math.min(rad, barH / 2)} fill="var(--input, #f1f5f9)" />
                 <rect x={leftPad} y={y0} width={bw} height={barH} rx={Math.min(rad, barH / 2)} fill={useGrad ? `url(#hbar-${uid}-${i})` : c} />
                 {d.chart_labels && (
@@ -658,8 +842,8 @@ export default function ChartView({
     const ticks = niceTicks(minVal, maxVal, 4);
     const loTick = ticks[0];
     const hiTick = ticks[ticks.length - 1] || maxVal;
-    const padL = 62, padR = 24, padT = 28, padB = 62;
-    const plotW = Math.max(W - padL - padR, groups.length * 46);
+    const padL = 62, padR = 24, padT = 28, padB = showUserAvatar ? (userAvatarOnly ? 44 : 84) : 62;
+    const plotW = Math.max(W - padL - padR, groups.length * (showUserAvatar ? 58 : 46));
     const svgW = plotW + padL + padR;
     const plotH = H - padT - padB;
     const yOf = (v: number) => padT + plotH - ((v - loTick) / Math.max(0.0001, hiTick - loTick)) * plotH;
@@ -682,6 +866,11 @@ export default function ChartView({
               <stop offset="0%" stopColor={d.chart_palette === "monochrome" ? singleColor : colorAt(i)} />
               <stop offset="100%" stopColor={d.chart_palette === "monochrome" ? singleColor : colorAt(i)} stopOpacity={0.68} />
             </linearGradient>
+          ))}
+          {showUserAvatar && groups.map((_, i) => (
+            <clipPath key={`vc-${i}`} id={`vclip-${uid}-${i}`}>
+              <circle cx={xOf(i)} cy={H - padB + 18} r={12} />
+            </clipPath>
           ))}
         </defs>
 
@@ -756,16 +945,34 @@ export default function ChartView({
                   {fmt(g.value)}
                 </text>
               )}
-              <text
-                x={cx}
-                y={H - padB + 14}
-                transform={groups.length > 7 ? `rotate(-32 ${cx} ${H - padB + 14})` : undefined}
-                textAnchor={groups.length > 7 ? "end" : "middle"}
-                fill="var(--mute, #475569)"
-                fontSize={11}
-              >
-                {g.label.length > 12 ? g.label.slice(0, 11) + "…" : g.label}
-              </text>
+              {showUserAvatar && (() => {
+                const av = avatarForIds(g.ids, g.label);
+                if (!av) return null;
+                const acy = H - padB + 18;
+                return av.avatar ? (
+                  <g>
+                    <circle cx={cx} cy={acy} r={12.5} fill="var(--input, #f1f5f9)" stroke="var(--line, #e2e8f0)" strokeWidth={1} />
+                    <image href={av.avatar} x={cx - 12} y={acy - 12} width={24} height={24} preserveAspectRatio="xMidYMid slice" clipPath={`url(#vclip-${uid}-${i})`} />
+                  </g>
+                ) : (
+                  <g>
+                    <circle cx={cx} cy={acy} r={12} fill={c} fillOpacity={0.18} stroke={c} strokeWidth={1.2} />
+                    <text x={cx} y={acy} textAnchor="middle" dominantBaseline="central" fill={c} fontSize={11} fontWeight={700}>{av.initial}</text>
+                  </g>
+                );
+              })()}
+              {!userAvatarOnly && (
+                <text
+                  x={cx}
+                  y={showUserAvatar ? H - padB + 44 : H - padB + 14}
+                  transform={groups.length > 7 ? `rotate(-32 ${cx} ${showUserAvatar ? H - padB + 44 : H - padB + 14})` : undefined}
+                  textAnchor={groups.length > 7 ? "end" : "middle"}
+                  fill="var(--mute, #475569)"
+                  fontSize={11}
+                >
+                  {g.label.length > 12 ? g.label.slice(0, 11) + "…" : g.label}
+                </text>
+              )}
             </g>
           );
         })}
@@ -879,7 +1086,16 @@ export default function ChartView({
                   onClick={() => openGroup({ label: item.label, ids: item.ids, value: item.value, count: item.count })}
                 >
                   <span className="lg-dot" style={{ background: item.color }} />
-                  <span className="lg-label" title={item.label}>{item.label}</span>
+                  {showUserAvatar && (() => {
+                    const av = avatarForIds(item.ids, item.label);
+                    if (!av) return null;
+                    return av.avatar ? (
+                      <img className="lg-avatar" src={av.avatar} alt="" />
+                    ) : (
+                      <span className="lg-avatar-fallback" style={{ background: `color-mix(in srgb, ${item.color} 18%, transparent)`, color: item.color }}>{av.initial}</span>
+                    );
+                  })()}
+                  {!userAvatarOnly && <span className="lg-label" title={item.label}>{item.label}</span>}
                   <strong>{fmt(item.value)}</strong>
                   {d.chart_show_percent && sum > 0 && <small>{pct.toFixed(0)}%</small>}
                 </button>
@@ -891,7 +1107,7 @@ export default function ChartView({
 
       <div className="modern-chart-footer">
         <span>{rows.length.toLocaleString()} รายการที่มีสิทธิ์เห็น · แสดง {groups.length} กลุ่ม · {aggLabel}</span>
-        <span>คลิกที่แท่งหรือกลุ่มเพื่อดูรายการต้นทาง</span>
+        <span>{d.chart_click_mode === "view" && onNavigateToView ? "คลิกที่แท่งหรือกลุ่มเพื่อเปิด View ปลายทาง" : "คลิกที่แท่งหรือกลุ่มเพื่อดูรายการต้นทาง"}</span>
       </div>
 
       {tooltip && (
@@ -905,19 +1121,147 @@ export default function ChartView({
         </div>
       )}
 
-      {selected && (
-        <EditorDialog title={"ข้อมูลต้นทาง: " + selected.label} onClose={() => setSelected(null)}>
-          <p className="hint">{selected.count.toLocaleString()} รายการ · {fmt(selected.value)}</p>
-          <div className="chart-source-list">
-            {chartSourceRows(rows, selected.ids, shown).map((r) => (
-              <button key={r.id} onClick={() => { setSelected(null); onOpen(r); }}>
-                <RecordLabel text={rowLabel(r, "")} image={r.__image} />
+      {selected && (() => {
+        const rawSource = chartSourceRows(rows, selected.ids, selected.count).map((r) =>
+          modalExtraById && modalExtraById[r.id] ? { ...r, ...modalExtraById[r.id] } : r
+        );
+        const modalTerm = modalSearch.trim().toLocaleLowerCase();
+        const filteredSource = modalTerm
+          ? rawSource.filter((r) =>
+              rowLabel(r, "").toLocaleLowerCase().includes(modalTerm) ||
+              activeModalColNames.some((col) =>
+                String(r[col + "__label"] ?? r[col] ?? "").toLocaleLowerCase().includes(modalTerm)
+              )
+            )
+          : rawSource;
+        const visibleSource = filteredSource.slice(0, shown);
+        const colDefs = activeModalColNames.map((name) => {
+          const c = modalCols.find((x) => x.name === name);
+          return { name, label: c?.label || name, type: c?.type || "text" };
+        });
+        const formatModalVal = (row: DataRow, col: { name: string; type: string }) => {
+          const v = row[col.name + "__label"] ?? row[col.name];
+          if (v == null || v === "") return "—";
+          if (Array.isArray(v)) return v.length ? v.join(", ") : "—";
+          if (col.type === "date") return dateLabel(String(v)) || String(v);
+          if (col.type === "datetime") return dateTimeLabel(String(v)) || String(v);
+          if (col.type === "yesno") return v === true || v === "true" || v === "1" || v === 1 ? "ใช่" : "ไม่ใช่";
+          return String(v);
+        };
+        return (
+          <EditorDialog title={"ข้อมูลต้นทาง: " + selected.label} onClose={() => setSelected(null)} wide={modalLayout === "table" || modalLayout === "cards"}>
+            <div className="chart-modal-toolbar">
+              <div className="chart-modal-meta">
+                <span>{filteredSource.length.toLocaleString()} รายการ · {fmt(selected.value)}</span>
+                {modalLoadingExtra && <small>กำลังโหลดรายละเอียด…</small>}
+              </div>
+              <div className="chart-modal-layout-switch" role="group" aria-label="รูปแบบแสดงข้อมูล">
+                {([
+                  ["list", "รายการ"],
+                  ["table", "ตาราง"],
+                  ["cards", "การ์ด"],
+                  ["compact", "ย่อ"],
+                ] as const).map(([key, lbl]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={modalLayout === key}
+                    onClick={() => setModalLayout(key)}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="search-box chart-modal-search">
+              <Icon name="search" width="15" height="15" />
+              <input
+                aria-label="ค้นหาในรายการต้นทาง"
+                placeholder="ค้นหาในกลุ่มนี้…"
+                value={modalSearch}
+                onChange={(e) => { setModalSearch(e.target.value); setShown(100); }}
+              />
+            </div>
+
+            {visibleSource.length === 0 ? (
+              <p className="empty-state">ไม่พบรายการที่ตรงกับคำค้นหา</p>
+            ) : modalLayout === "table" ? (
+              <div className="chart-source-table-wrap">
+                <table className="chart-source-table">
+                  <thead>
+                    <tr>
+                      <th>รายการ</th>
+                      {colDefs.map((c) => <th key={c.name}>{c.label}</th>)}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleSource.map((r) => (
+                      <tr key={r.id} tabIndex={0} onClick={() => { setSelected(null); onOpen(r); }} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelected(null); onOpen(r); } }}>
+                        <td className="chart-source-table-main"><RecordLabel text={rowLabel(r, "")} image={r.__image} /></td>
+                        {colDefs.map((c) => <td key={c.name}>{formatModalVal(r, c)}</td>)}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : modalLayout === "cards" ? (
+              <div className="chart-source-cards">
+                {visibleSource.map((r) => (
+                  <button key={r.id} type="button" className="chart-source-card" onClick={() => { setSelected(null); onOpen(r); }}>
+                    <div className="chart-source-card-head">
+                      <RecordLabel text={rowLabel(r, "")} image={r.__image} />
+                      <Icon name="chevron" width="15" height="15" />
+                    </div>
+                    {colDefs.length > 0 && (
+                      <dl className="chart-source-card-fields">
+                        {colDefs.map((c) => (
+                          <div key={c.name}>
+                            <dt>{c.label}</dt>
+                            <dd>{formatModalVal(r, c)}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    )}
+                  </button>
+                ))}
+              </div>
+            ) : modalLayout === "list" ? (
+              <div className="chart-source-list is-detailed">
+                {visibleSource.map((r) => (
+                  <button key={r.id} type="button" className="chart-source-list-item" onClick={() => { setSelected(null); onOpen(r); }}>
+                    <div className="chart-source-list-body">
+                      <strong className="chart-source-list-title"><RecordLabel text={rowLabel(r, "")} image={r.__image} /></strong>
+                      {colDefs.length > 0 && (
+                        <div className="chart-source-list-sub">
+                          {colDefs.map((c) => (
+                            <span key={c.name}><em>{c.label}:</em> {formatModalVal(r, c)}</span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <Icon name="chevron" width="16" height="16" />
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="chart-source-list is-compact">
+                {visibleSource.map((r) => (
+                  <button key={r.id} type="button" onClick={() => { setSelected(null); onOpen(r); }}>
+                    <RecordLabel text={rowLabel(r, "")} image={r.__image} />
+                    <Icon name="chevron" width="15" height="15" />
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {filteredSource.length > shown && (
+              <button type="button" className="chart-modal-more-btn" onClick={() => setShown((n) => n + 100)}>
+                แสดงเพิ่มอีก 100 รายการ (เหลือ {(filteredSource.length - shown).toLocaleString()})
               </button>
-            ))}
-          </div>
-          {selected.count > shown && <button onClick={() => setShown((n) => n + 100)}>แสดงเพิ่มอีก 100 รายการ</button>}
-        </EditorDialog>
-      )}
+            )}
+          </EditorDialog>
+        );
+      })()}
     </section>
   );
 }

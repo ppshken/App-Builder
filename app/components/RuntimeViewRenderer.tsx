@@ -77,7 +77,7 @@ function Dashboard(props:Props){
     const fCols=filterColsByView[child.name]||[];
     if(child.kind==='chart'){
       const cd=displaySettings(child.display,settings.display_defaults.chart);
-      addCols(child.table_name,keySlice,[cd.chart_category,cd.chart_series,cd.chart_value,...(cd.chart_kpi_cards||[]).map(k=>k.column||''),...fCols]);
+      addCols(child.table_name,keySlice,[cd.chart_category,cd.chart_series,cd.chart_value,...(cd.chart_kpi_cards||[]).map(k=>k.column||''),...(cd.chart_modal_columns||[]),...fCols]);
     }else if(fCols.length){
       addCols(child.table_name,keySlice,fCols);
     }
@@ -131,12 +131,20 @@ function Dashboard(props:Props){
   const sharedKey=`${child.table_name}::${child.slice_name||''}`;
   const isTabs=layout.mode==='tabs';
   const isTreemap=isChart&&(child.display?.chart_type==='treemap');
+  const childFilters=(d.dashboard_filters_enabled||crossFilter)?(filtersByView[child.name]||[]):[];
+  const expandChild=()=>{
+    const seed:Record<string,unknown>={};
+    if(childFilters.length)seed.__dashboard_filters=childFilters;
+    if(childSearch)seed.__dashboard_search=childSearch;
+    if(childFilters.length||childSearch)seed.__dashboard_source=v.label;
+    props.onNavigate?.(child,undefined,Object.keys(seed).length?seed:undefined,v);
+  };
   return <article className={`dashboard-panel ${isChart&&!isTabs?'is-chart-panel':''}`} key={child.name} data-dashboard-panel={child.name} style={{height:isTabs||fitHeight?'100%':(isChart?'auto':`${d.dashboard_height*span.rows}px`),minHeight:!isTabs&&isChart?`${d.dashboard_height}px`:undefined,gridColumn:'span '+span.columns,gridRow:'span '+span.rows}}>
   {!hideHeader&&<header className="dashboard-panel-heading">
-    <button type="button" className="dashboard-panel-title" onClick={()=>props.onNavigate?.(child)} title={child.label}>{child.label}</button>
+    <button type="button" className="dashboard-panel-title" onClick={expandChild} title={child.label}>{child.label}</button>
     <div className="dashboard-panel-actions">
       {isChart&&!isTreemap&&<button type="button" className="dashboard-panel-svg-btn" title="ดาวน์โหลดรูปกราฟ (SVG)" aria-label={`ดาวน์โหลด SVG ${child.label}`} onClick={()=>chartExpRef?.current?.()}><Icon name="download" width="13" height="13"/>SVG</button>}
-      <button type="button" className="icon-button dashboard-panel-expand" aria-label={`เปิด View ${child.label}`} title={`เปิดหน้า ${child.label}`} onClick={()=>props.onNavigate?.(child)}><Icon name="expand" width="18" height="18"/></button>
+      <button type="button" className="icon-button dashboard-panel-expand" aria-label={`เปิด View ${child.label}`} title={`เปิดหน้า ${child.label}`} onClick={expandChild}><Icon name="expand" width="18" height="18"/></button>
     </div>
   </header>}
   <div className="dashboard-panel-body"><RuntimeViewRenderer {...props} dataRevision={combinedRevision} dashboardSearch={childSearch} dashboardFilters={(d.dashboard_filters_enabled||crossFilter)?filtersByView[child.name]:undefined} dashboardFilterColumns={filterColsByView[child.name]} dashboardSharedColumns={isChart?sharedColsByKey[sharedKey]:undefined} dashboardExportRef={chartExpRef} onDashboardCrossFilter={d.dashboard_cross_filter&&isChart?(col,val,lbl)=>handleCrossFilter(child,col,val,lbl):undefined} onNavigate={(next,id,values)=>props.onNavigate?.(next,id,values,v)} onOpenReference={(table,id,kind)=>props.onOpenReference?.(table,id,kind,v)} table={child.table_name} runtimeView={child} initialRow={undefined} initialValues={undefined} onReady={undefined} registerNavigationGuard={undefined} onScreenChange={undefined}/></div>

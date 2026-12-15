@@ -936,6 +936,10 @@ export async function saveSystemAction(session:DatabaseSession,context:ManagedRu
   if(kind==='open_map'){
     parseFormula(config.map_expr,'สูตรพิกัดหรือที่อยู่แผนที่',false);
   }
+  if(kind==='open_file'){
+    const fileCol=typeof config.file_column==='string'?config.file_column.trim():'';
+    if(!fileCol||!tableCols.some(c=>c.name===fileCol&&c.type==='file'))throw new AuthError('เปิดไฟล์: กรุณาเลือกคอลัมน์ชนิดไฟล์จากตารางนี้');
+  }
   if(kind==='call_webhook'){
     parseFormula(config.webhook_url_expr,'URL Webhook',false);
     if(config.webhook_body_expr&&String(config.webhook_body_expr).trim())parseFormula(config.webhook_body_expr,'เนื้อหา Webhook',false);

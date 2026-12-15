@@ -32,7 +32,7 @@ export function formulaResultTypes(source:string,columns:Column[],tables:Tables=
     if(n==='LIST'){const items=[...new Set(node.args.flatMap(kinds))];return ['list:'+(items.length===1?items[0]:'unknown')];}
     if(n==='INDEX')return kinds(node.args[0]).map(k=>k.startsWith('list:')?k.slice(5):'unknown');
     if(n==='SUM'&&kinds(node.args[0]).includes('list:duration'))return ['duration'];
-    if(['COUNT','SUM','LEN','YEAR','MONTH','DAY','ROUND','ABS','DISTANCE','TOTALHOURS','TOTALMINUTES','TOTALSECONDS','USERID'].includes(n))return ['number'];
+    if(['COUNT','SUM','LEN','YEAR','MONTH','DAY','HOUR','MINUTE','SECOND','ROUND','ABS','DISTANCE','TOTALHOURS','TOTALMINUTES','TOTALSECONDS','USERID'].includes(n))return ['number'];
     if(n==='MIN'||n==='MAX')return ['number'];
     if(n==='USERSETTINGS')return ['unknown'];return ['text'];
    }

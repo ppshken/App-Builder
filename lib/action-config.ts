@@ -15,6 +15,7 @@ export const ACTION_KINDS = {
   add: "เพิ่มแถวข้อมูล",
   open_view: "เปิดหน้า View",
   open_url: "เปิดลิงก์",
+  open_file: "เปิดไฟล์",
   edit_form: "เปิดฟอร์มแก้ไขแถวนี้",
   new_form: "เปิดฟอร์มเพิ่มข้อมูล",
   call: "เปิดโทรศัพท์เพื่อโทรออก",
@@ -46,6 +47,7 @@ export type ActionConfig = {
   automation_name?: string;
   url_expr?: string;
   url_target?: "_blank" | "_self";
+  file_column?: string;
   view_name?: string;
   actions?: string[];
   row_expr?: string;
@@ -96,6 +98,7 @@ function defaultIconForKind(kind: string): IconName {
   if (kind === "delete") return "trash";
   if (kind === "copy" || kind === "copy_text") return "copy";
   if (kind === "export_pdf") return "download";
+  if (kind === "open_file") return "file";
   if (kind === "open_map") return "map";
   if (kind.startsWith("open_") || kind === "call_webhook") return "external";
   return "check";

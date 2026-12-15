@@ -21,7 +21,7 @@ const arities: Record<string, [number, number]> = {
   IF: [3, 3], IFS: [2, 100], AND: [1, 100], OR: [1, 100], NOT: [1, 1],
   ISBLANK: [1, 1], ISNOTBLANK: [1, 1], CONCATENATE: [1, 100], LEN: [1, 1],
   TRIM: [1, 1], UPPER: [1, 1], LOWER: [1, 1], TODAY: [0, 0], NOW: [0, 0], DATE: [1, 1],
-  YEAR: [1, 1], MONTH: [1, 1], DAY: [1, 1], ROUND: [1, 2], ABS: [1, 1], MIN: [1, 100], MAX: [1, 100],
+  YEAR: [1, 1], MONTH: [1, 1], DAY: [1, 1], HOUR: [1, 1], MINUTE: [1, 1], SECOND: [1, 1], ROUND: [1, 2], ABS: [1, 1], MIN: [1, 100], MAX: [1, 100],
   LIST: [0, 100], COUNT: [1, 1], IN: [2, 2], UNIQUEID: [0, 0], USEREMAIL: [0, 0], USERID: [0,0], USERNAME: [0,0], USERROLE: [0,0], USERROLEKEY: [0,0], ISOWNER: [0,0], USERSETTINGS: [1,1],
   DISTANCE:[2,2], BAHTTEXT:[1,1], BATHTEXT:[1,1], DURATION:[1,1], TOTALHOURS:[1,1], TOTALMINUTES:[1,1], TOTALSECONDS:[1,1],
   ORDERBY:[2,41],SELECT: [2, 3], SUM: [1, 1], RIGHT: [2, 2], TEXT: [1, 2], INDEX: [2, 2], ANY: [1, 1],
@@ -610,6 +610,31 @@ export function evaluateExpression(source: string | Node, row: Record<string, Va
         case "BATHTEXT": { const amount = arg(0); result = isBlank(amount) ? null : bahtText(amount); break; }
         case "DURATION": result=normalizeDuration(arg(0));break;
         case "TOTALHOURS": case "TOTALMINUTES": case "TOTALSECONDS": {const v=arg(0);result=isBlank(v)?null:durationMilliseconds(v)/(n.name==='TOTALHOURS'?3600000:n.name==='TOTALMINUTES'?60000:1000);break;}
+        case "HOUR": case "MINUTE": case "SECOND": {
+          const v = arg(0);
+          if (isBlank(v)) { result = null; break; }
+          if (typeof v !== "string") fail(`${n.name} ต้องรับค่า Duration, Time หรือ DateTime เช่น "00:05:44"`);
+          const text = v.trim();
+          let h = 0, mi = 0, s = 0, sign = 1;
+          if (temporalKind(text) === "datetime") {
+            const local = normalizeDateTime(text);
+            h = Number(local.slice(11, 13));
+            mi = Number(local.slice(14, 16));
+            s = Number(local.slice(17, 19));
+          } else {
+            const m = /^([+-]?)(\d+):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?$/.exec(text);
+            if (!m || Number(m[3]) > 59 || Number(m[4] || 0) > 59) {
+              fail(`${n.name} ต้องรับค่า Duration (HH:MM:SS), Time หรือ DateTime เช่น "00:05:44"`);
+            }
+            sign = m[1] === "-" ? -1 : 1;
+            h = Number(m[2]);
+            mi = Number(m[3]);
+            s = Number(m[4] || 0);
+          }
+          const part = n.name === "HOUR" ? h : n.name === "MINUTE" ? mi : s;
+          result = part === 0 ? 0 : sign * part;
+          break;
+        }
         case "SUM": {const native=options.getAggregate?.("SUM",n.args[0],name=>options.resolve?options.resolve(name):Object.hasOwn(row,name)?row[name]??null:fail(`ไม่พบคอลัมน์ [${name}]`));if(native!==undefined){if(options.metrics)options.metrics.sqlAggregates=(options.metrics.sqlAggregates||0)+1;result=native;break;}const values=arg(0);if(!Array.isArray(values))fail("SUM ต้องรับรายการ เช่น SUM(SELECT(order_item[amount], TRUE))");result=values.some(v=>isDuration(v))&&values.every(v=>isBlank(v)||isDuration(v))?formatDuration(values.reduce((total,v)=>total+(isBlank(v)?0:durationMilliseconds(v)),0)):values.reduce((total,v)=>total+numeric(v),0);break;}
         case "RIGHT": {const value=arg(0),count=numeric(arg(1));if(!Number.isSafeInteger(count)||count<0)fail("RIGHT จำนวนตัวอักษรต้องเป็นจำนวนเต็มตั้งแต่ 0 ขึ้นไป");if(Array.isArray(value))fail("RIGHT ต้องรับข้อความหรือตัวเลข ไม่ใช่รายการ");result=count===0?"":Array.from(String(value??"")).slice(-count).join("");break;}
         case "TEXT": result=formatExpressionText(arg(0),n.args.length===2?arg(1):undefined);break;

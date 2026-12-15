@@ -7,6 +7,9 @@ import { useAuth } from "./AuthProvider";
 import { useAppSettings } from "./AppSettingsProvider";
 import AppLoading from "./AppLoading";
 import Icon from "./Icon";
+import SeedFilterBanner from "./SeedFilterBanner";
+import type { DashboardAppliedFilter } from "./DashboardFilterBar";
+import { matchesDashboardFilters, readSeedDashboardFilters, readSeedDashboardSearch, readSeedDashboardSource } from "@/lib/dashboard-seed-filters";
 import useRealtimeRevision from "./useRealtimeRevision";
 import ViewNotice from "./ViewNotice";
 
@@ -17,6 +20,7 @@ type Props = {
   dataRevision?: number;
   realtimeActive?: boolean;
   dashboardSearch?: string;
+  dashboardFilters?: DashboardAppliedFilter[];
   initialValues?: Record<string, unknown>;
   onReturn?: (message?: string) => void;
   onOpenReference?: (table: string, id: number, kind?: "detail" | "form", source?: AppView) => void;
@@ -51,6 +55,7 @@ export default function RuntimeTimeline({
   dataRevision = 0,
   realtimeActive = true,
   dashboardSearch,
+  dashboardFilters,
   initialValues,
   onReturn,
   onOpenReference,
@@ -71,7 +76,14 @@ export default function RuntimeTimeline({
   const [rows, setRows] = useState<Record<string, any>[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [search, setSearch] = useState("");
+  const seededFiltersKey = JSON.stringify(readSeedDashboardFilters(initialValues));
+  const seededSearch = readSeedDashboardSearch(initialValues);
+  const seededSource = readSeedDashboardSource(initialValues);
+  const [seedFilters, setSeedFilters] = useState<DashboardAppliedFilter[]>(() => readSeedDashboardFilters(initialValues));
+  useEffect(() => { setSeedFilters(readSeedDashboardFilters(initialValues)); }, [seededFiltersKey]);
+  const effectiveFilters = dashboardFilters ?? (seedFilters.length ? seedFilters : undefined);
+  const [search, setSearch] = useState(() => (dashboardSearch === undefined ? seededSearch : ""));
+  useEffect(() => { if (dashboardSearch === undefined && seededSearch) setSearch(seededSearch); }, [seededSearch, dashboardSearch]);
   const [scale, setScale] = useState<"day" | "week" | "month">(d.timeline_scale || "week");
   const [anchorMs, setAnchorMs] = useState<number>(() => {
     const n = new Date();
@@ -145,6 +157,9 @@ export default function RuntimeTimeline({
     if (!startCol) return [];
     const list: Array<{ row: Record<string, any>; group: string; title: string; start: number; end: number }> = [];
     for (const row of rows) {
+      if (effectiveFilters?.length && !matchesDashboardFilters(row, effectiveFilters)) {
+        continue;
+      }
       if (term && !Object.entries(row).some(([k, v]) => !k.startsWith("__") && v != null && String(v).toLocaleLowerCase().includes(term))) {
         continue;
       }
@@ -157,7 +172,7 @@ export default function RuntimeTimeline({
       list.push({ row, group, title, start: s, end: e });
     }
     return list;
-  }, [rows, startCol, endCol, groupCol, titleCol, term]);
+  }, [rows, startCol, endCol, groupCol, titleCol, term, effectiveFilters]);
 
   const lanes = useMemo(() => {
     const map = new Map<string, typeof items>();
@@ -233,6 +248,15 @@ export default function RuntimeTimeline({
                 </div>
               </div>
             </div>
+            {dashboardSearch === undefined && seedFilters.length > 0 && (
+              <SeedFilterBanner
+                filters={seedFilters}
+                source={seededSource}
+                columns={meta?.columns}
+                onRemove={(i) => setSeedFilters((prev) => prev.filter((_, idx) => idx !== i))}
+                onClearAll={() => setSeedFilters([])}
+              />
+            )}
           </div>
           <div className="data-caption">
             <span>{items.length} รายการ · {lanes.length} แถว</span>

@@ -7,6 +7,9 @@ import { useAuth } from "./AuthProvider";
 import { useAppSettings } from "./AppSettingsProvider";
 import AppLoading from "./AppLoading";
 import Icon from "./Icon";
+import SeedFilterBanner from "./SeedFilterBanner";
+import type { DashboardAppliedFilter } from "./DashboardFilterBar";
+import { matchesDashboardFilters, readSeedDashboardFilters, readSeedDashboardSearch, readSeedDashboardSource } from "@/lib/dashboard-seed-filters";
 import useRealtimeRevision from "./useRealtimeRevision";
 import ViewNotice from "./ViewNotice";
 
@@ -17,6 +20,7 @@ type Props = {
   dataRevision?: number;
   realtimeActive?: boolean;
   dashboardSearch?: string;
+  dashboardFilters?: DashboardAppliedFilter[];
   initialValues?: Record<string, unknown>;
   onReturn?: (message?: string) => void;
   onReady?: () => void;
@@ -37,6 +41,7 @@ export default function RuntimePivot({
   dataRevision = 0,
   realtimeActive = true,
   dashboardSearch,
+  dashboardFilters,
   initialValues,
   onReturn,
   onReady,
@@ -56,7 +61,14 @@ export default function RuntimePivot({
   const [rows, setRows] = useState<Record<string, any>[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [search, setSearch] = useState("");
+  const seededFiltersKey = JSON.stringify(readSeedDashboardFilters(initialValues));
+  const seededSearch = readSeedDashboardSearch(initialValues);
+  const seededSource = readSeedDashboardSource(initialValues);
+  const [seedFilters, setSeedFilters] = useState<DashboardAppliedFilter[]>(() => readSeedDashboardFilters(initialValues));
+  useEffect(() => { setSeedFilters(readSeedDashboardFilters(initialValues)); }, [seededFiltersKey]);
+  const effectiveFilters = dashboardFilters ?? (seedFilters.length ? seedFilters : undefined);
+  const [search, setSearch] = useState(() => (dashboardSearch === undefined ? seededSearch : ""));
+  useEffect(() => { if (dashboardSearch === undefined && seededSearch) setSearch(seededSearch); }, [seededSearch, dashboardSearch]);
   const [heatmap, setHeatmap] = useState(true);
 
   useEffect(() => {
@@ -131,6 +143,7 @@ export default function RuntimePivot({
     let totalCount = 0;
 
     for (const r of rows) {
+      if (effectiveFilters?.length && !matchesDashboardFilters(r, effectiveFilters)) continue;
       const rl = String(r[`${rowKey}__label`] ?? r[rowKey] ?? "ไม่ระบุ").trim() || "ไม่ระบุ";
       const cl = String(r[`${colKey}__label`] ?? r[colKey] ?? "ไม่ระบุ").trim() || "ไม่ระบุ";
       const num = agg === "count" ? 1 : Number(r[valKey]) || 0;
@@ -178,7 +191,7 @@ export default function RuntimePivot({
     const grandTotal = totalCount === 0 ? 0 : agg === "avg" ? totalSum / totalCount : totalSum;
 
     return { rowLabels, colLabels, cells, rowTotals, colTotals, grandTotal, maxCell };
-  }, [rows, rowKey, colKey, valKey, agg, search, dashboardSearch]);
+  }, [rows, rowKey, colKey, valKey, agg, search, dashboardSearch, effectiveFilters]);
 
   const fmt = (n: number) => (agg === "avg" ? n.toLocaleString("th-TH", { maximumFractionDigits: 2 }) : n.toLocaleString("th-TH"));
 
@@ -236,6 +249,15 @@ export default function RuntimePivot({
                 <span>CSV</span>
               </button>
             </div>
+            {dashboardSearch === undefined && seedFilters.length > 0 && (
+              <SeedFilterBanner
+                filters={seedFilters}
+                source={seededSource}
+                columns={meta?.columns}
+                onRemove={(i) => setSeedFilters((prev) => prev.filter((_, idx) => idx !== i))}
+                onClearAll={() => setSeedFilters([])}
+              />
+            )}
           </div>
           <div className="data-caption">
             <span>{rows.length.toLocaleString()} รายการต้นทาง</span>

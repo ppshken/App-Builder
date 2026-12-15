@@ -12,6 +12,9 @@ import AppLoading from "./AppLoading";
 import DecoratedValue from "./DecoratedValue";
 import Icon from "./Icon";
 import SearchSelect from "./SearchSelect";
+import SeedFilterBanner from "./SeedFilterBanner";
+import type { DashboardAppliedFilter } from "./DashboardFilterBar";
+import { dashboardFiltersToDataFilters, readSeedDashboardFilters, readSeedDashboardSearch, readSeedDashboardSource } from "@/lib/dashboard-seed-filters";
 import useRealtimeRevision from "./useRealtimeRevision";
 import ViewNotice from "./ViewNotice";
 
@@ -23,6 +26,7 @@ type Props = {
   dataRevision?: number;
   realtimeActive?: boolean;
   dashboardSearch?: string;
+  dashboardFilters?: DashboardAppliedFilter[];
   initialValues?: Record<string, unknown>;
   onReturn?: (message?: string) => void;
   onOpenReference?: (table: string, id: number, kind?: "detail" | "form", source?: AppView) => void;
@@ -47,6 +51,7 @@ export default function RuntimeKanban({
   dataRevision = 0,
   realtimeActive = true,
   dashboardSearch,
+  dashboardFilters,
   initialValues,
   onReturn,
   onOpenReference,
@@ -71,8 +76,20 @@ export default function RuntimeKanban({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const seededFiltersKey = JSON.stringify(readSeedDashboardFilters(initialValues));
+  const seededSearch = readSeedDashboardSearch(initialValues);
+  const seededSource = readSeedDashboardSource(initialValues);
+  const [seedFilters, setSeedFilters] = useState<DashboardAppliedFilter[]>(() => readSeedDashboardFilters(initialValues));
+  useEffect(() => { setSeedFilters(readSeedDashboardFilters(initialValues)); setPage(1); }, [seededFiltersKey]);
+  const effectiveFilters = dashboardFilters ?? (seedFilters.length ? seedFilters : undefined);
+  const apiDashboardFilters = useMemo(
+    () => (meta && effectiveFilters?.length ? dashboardFiltersToDataFilters(effectiveFilters, meta.columns) : []),
+    [meta, effectiveFilters]
+  );
+  const apiDashboardFiltersSig = JSON.stringify(apiDashboardFilters);
+  const [search, setSearch] = useState(() => (dashboardSearch === undefined ? seededSearch : ""));
+  const [debouncedSearch, setDebouncedSearch] = useState(() => (dashboardSearch ?? seededSearch).trim());
+  useEffect(() => { if (dashboardSearch === undefined && seededSearch) { setSearch(seededSearch); setDebouncedSearch(seededSearch.trim()); setPage(1); } }, [seededSearch, dashboardSearch]);
   const [dragRowId, setDragRowId] = useState<number | null>(null);
   const [dragOverLane, setDragOverLane] = useState<string>("");
   const [movingId, setMovingId] = useState<number | null>(null);
@@ -112,7 +129,11 @@ export default function RuntimeKanban({
       p.set("sort", runtimeView.sort_column);
       p.set("dir", runtimeView.sort_dir || "desc");
     }
-    if (relatedScope) p.set("filters", JSON.stringify([{ column: relatedScope.column!, op: "eq", value: String(relatedScope.id) }]));
+    const apiFilters = [
+      ...(relatedScope ? [{ column: relatedScope.column!, op: "eq", value: String(relatedScope.id) }] : []),
+      ...apiDashboardFilters,
+    ];
+    if (apiFilters.length) p.set("filters", JSON.stringify(apiFilters));
     if (previewEmail) p.set("as", previewEmail);
     if (application && application !== "default") p.set("app", application);
 
@@ -171,7 +192,7 @@ export default function RuntimeKanban({
       active = false;
       controller.abort();
     };
-  }, [table, page, pageSize, debouncedSearch, runtimeView?.slice_name, runtimeView?.sort_column, runtimeView?.sort_dir, relatedScope?.column, relatedScope?.id, previewEmail, application, dataRevision, realtimeRevision, localRev]);
+  }, [table, page, pageSize, debouncedSearch, runtimeView?.slice_name, runtimeView?.sort_column, runtimeView?.sort_dir, relatedScope?.column, relatedScope?.id, apiDashboardFiltersSig, previewEmail, application, dataRevision, realtimeRevision, localRev]);
 
   const kanbanCol = useMemo(() => {
     if (!meta) return undefined;
@@ -422,6 +443,15 @@ export default function RuntimeKanban({
                   />
                 </div>
               </div>
+            )}
+            {dashboardSearch === undefined && seedFilters.length > 0 && (
+              <SeedFilterBanner
+                filters={seedFilters}
+                source={seededSource}
+                columns={meta?.columns}
+                onRemove={(i) => { setSeedFilters((prev) => prev.filter((_, idx) => idx !== i)); setPage(1); }}
+                onClearAll={() => { setSeedFilters([]); setPage(1); }}
+              />
             )}
           </div>
           <div className="data-caption">

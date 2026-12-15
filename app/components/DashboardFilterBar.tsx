@@ -7,9 +7,9 @@ import type { DashboardDateFilter, DashboardDatePreset, DashboardDropdownFilter 
 import { dateLabel } from "@/lib/datetime";
 
 export type DashboardAppliedFilter =
-  | { kind: "date_range"; column: string; start: string; end: string }
-  | { kind: "eq"; column: string; value: string }
-  | { kind: "empty"; column: string };
+  | { kind: "date_range"; column: string; start: string; end: string; label?: string }
+  | { kind: "eq"; column: string; value: string; label?: string }
+  | { kind: "empty"; column: string; label?: string };
 
 export type DashboardCrossFilter = {
   sourceView: string;
@@ -300,12 +300,13 @@ export default function DashboardFilterBar({
     for (const df of validDropdowns) {
       const raw = dropdownValues[df.id];
       if (!raw) continue;
+      const optLabel = optionLabels[df.id]?.[raw];
       for (const t of df.targets || []) {
         if (!t.view || !t.column) continue;
         if (raw === "__empty__") {
-          push(t.view, { kind: "empty", column: t.column });
+          push(t.view, { kind: "empty", column: t.column, ...(optLabel ? { label: optLabel } : {}) });
         } else if (raw.startsWith("v:")) {
-          push(t.view, { kind: "eq", column: t.column, value: raw.slice(2) });
+          push(t.view, { kind: "eq", column: t.column, value: raw.slice(2), ...(optLabel ? { label: optLabel } : {}) });
         }
       }
     }
@@ -313,13 +314,13 @@ export default function DashboardFilterBar({
     if (crossFilter) {
       for (const v of views) {
         if (v.table_name === crossFilter.table && v.name !== crossFilter.sourceView) {
-          push(v.name, { kind: "eq", column: crossFilter.column, value: crossFilter.value });
+          push(v.name, { kind: "eq", column: crossFilter.column, value: crossFilter.value, label: crossFilter.label });
         }
       }
     }
 
     return map;
-  }, [showDate, startDate, endDate, dateError, dateFilter, validDropdowns, dropdownValues, crossFilter, views]);
+  }, [showDate, startDate, endDate, dateError, dateFilter, validDropdowns, dropdownValues, optionLabels, crossFilter, views]);
 
   useEffect(() => {
     onFiltersChange(byView);

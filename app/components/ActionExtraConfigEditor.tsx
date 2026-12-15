@@ -333,6 +333,48 @@ export default function ActionExtraConfigEditor({
     );
   }
 
+  if (kind === "open_file") {
+    const fileCols = cols.filter((c) => c.type === "file");
+    return (
+      <div className="action-values">
+        <h3>เปิดไฟล์จากคอลัมน์</h3>
+        <div className="field">
+          <label htmlFor="action-file-column">คอลัมน์ชนิดไฟล์ *</label>
+          <SearchSelect
+            id="action-file-column"
+            disabled={busy || fileCols.length === 0}
+            value={config.file_column || ""}
+            onChange={(e) => patchConfig({ file_column: e.target.value })}
+          >
+            <option value="">-- เลือกคอลัมน์ชนิดไฟล์ --</option>
+            {fileCols.map((c) => (
+              <option key={c.name} value={c.name}>
+                {c.label} ({c.name})
+              </option>
+            ))}
+          </SearchSelect>
+          {fileCols.length === 0 ? (
+            <small className="err">ตารางนี้ยังไม่มีคอลัมน์ชนิดไฟล์ (file) กรุณาเพิ่มคอลัมน์ชนิดไฟล์ในหน้า Data ก่อน</small>
+          ) : (
+            <small className="hint">เมื่อกดปุ่ม ระบบจะเปิดไฟล์ที่แนบอยู่ในคอลัมน์นี้ของแถวที่เลือก</small>
+          )}
+        </div>
+        <div className="field">
+          <label htmlFor="action-file-target">วิธีเปิดไฟล์</label>
+          <SearchSelect
+            id="action-file-target"
+            disabled={busy}
+            value={config.url_target || "_blank"}
+            onChange={(e) => patchConfig({ url_target: e.target.value as "_blank" | "_self" })}
+          >
+            <option value="_blank">เปิดในแท็บใหม่ (_blank)</option>
+            <option value="_self">เปิดในแท็บเดิม (_self)</option>
+          </SearchSelect>
+        </div>
+      </div>
+    );
+  }
+
   if (kind === "call_webhook") {
     return (
       <div className="action-values">

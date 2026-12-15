@@ -13,6 +13,15 @@ return <section className="special-view-settings"><h3>{({map:'ตั้งค่
 <div className="field"><label>รูปแบบกราฟ</label><ChartTypePicker value={d.chart_type} disabled={busy} onChange={chart_type=>patch({chart_type})}/></div>
 {column('แบ่งกลุ่มหลักตาม (แกน X / หมวดหมู่)','chart_category')}
 {['stacked_bar','grouped_bar'].includes(d.chart_type)&&column('แบ่งกลุ่มย่อย / ซีรีส์ (ไม่บังคับ)','chart_series')}
+{(defaultsMode||cols.some(c=>(c.name===d.chart_category||c.name===d.chart_series)&&c.type==='user'))&&choice('รูปแบบแสดงผู้ใช้งานบนกราฟ','chart_user_display',[
+  ['avatar_nickname_name','รูป + ชื่อเล่น + ชื่อจริง (ตั้งต้น)'],
+  ['avatar_nickname','รูป + ชื่อเล่น'],
+  ['avatar_name','รูป + ชื่อจริง'],
+  ['avatar','เฉพาะรูปโปรไฟล์'],
+  ['nickname_name','ชื่อเล่น + ชื่อจริง (ไม่มีรูป)'],
+  ['nickname','เฉพาะชื่อเล่น'],
+  ['name','เฉพาะชื่อจริง'],
+])}
 {choice('จัดกลุ่มวันที่อัตโนมัติ','chart_date_bucket',[['none','ไม่จัดกลุ่ม (ใช้ค่าตามจริง)'],['day','รายวัน (YYYY-MM-DD)'],['week','รายสัปดาห์'],['month','รายเดือน (YYYY-MM)'],['quarter','รายไตรมาส (Q1–Q4)'],['year','รายปี (YYYY)']])}
 {choice('คำนวณยอดกราฟ','chart_aggregate',[['count','นับรายการ (Count)'],['sum','ผลรวม (Sum)'],['avg','ค่าเฉลี่ย (Average)'],['min','ค่าต่ำสุด (Min)'],['max','ค่าสูงสุด (Max)']])}
 {d.chart_aggregate!=='count'&&column('คอลัมน์ค่าตัวเลข','chart_value',['number','decimal','price','percent','rating'])}
@@ -126,6 +135,31 @@ return <section className="special-view-settings"><h3>{({map:'ตั้งค่
 </div>}
 {choice('ตำแหน่งคำอธิบายสี (Legend)','chart_legend',[['bottom','ด้านล่างกราฟ'],['scroll','แนวนอน เลื่อนได้'],['right','ด้านขวากราฟ'],['top','ด้านบนกราฟ'],['none','ซ่อน Legend']])}
 <div className="field"><label>คำอธิบายใต้หัวข้อกราฟ (ไม่บังคับ)<input aria-label="คำอธิบายกราฟ" maxLength={120} placeholder="เช่น สรุปผลการตรวจสภาพรถบัสประจำเดือน" disabled={busy} value={d.chart_subtitle||''} onChange={e=>patch({chart_subtitle:e.target.value})}/></label></div>
+</details>
+
+<details className="advanced-settings" open><summary>การคลิกกราฟและรูปแบบ Modal ข้อมูลต้นทาง</summary>
+{!defaultsMode&&choice('เมื่อคลิกแท่งหรือกลุ่มกราฟ','chart_click_mode',[['modal','แสดง Modal ข้อมูลต้นทาง (ตั้งต้น)'],['view','เปิด View ของตารางนี้ (พร้อมตัวกรองจากกราฟและแดชบอร์ด)']])}
+{!defaultsMode&&d.chart_click_mode==='view'&&<>
+  {choice('เลือก View ปลายทาง','chart_click_view',[['','-- เลือก View ของตารางนี้ --'],...views.filter(v=>v.name!==view.name&&v.table_name===view.table_name&&v.position!=='inline'&&['table','list','kanban','gallery','timeline','pivot','map','calendar'].includes(v.kind)).map(v=>[v.name,v.label] as const)])}
+  <p className="hint">เมื่อคลิกแท่งหรือกลุ่มบนกราฟ ระบบจะเปิด View ที่เลือกพร้อมส่งตัวกรองของกลุ่มที่คลิกและตัวกรองทั้งหมดจากแดชบอร์ดไปด้วยอัตโนมัติ (หากไม่ได้เลือก View จะแสดง Modal แทน)</p>
+</>}
+{choice('รูปแบบแสดงข้อมูลใน Modal','chart_modal_layout',[['list','รายการพร้อมรายละเอียด (List)'],['table','ตารางข้อมูล (Table)'],['cards','การ์ดข้อมูล (Cards)'],['compact','รายการแบบย่อ (เฉพาะชื่อแถว)']])}
+{!defaultsMode&&d.chart_modal_layout!=='compact'&&<div className="field">
+  <label>คอลัมน์ที่แสดงใน Modal (ไม่เกิน 12 คอลัมน์)</label>
+  <div className="chart-modal-cols-picker">
+    {cols.map(c=>{
+      const picked=(d.chart_modal_columns||[]).includes(c.name);
+      return <label key={c.name} className={'chart-modal-col-chip'+(picked?' is-picked':'')}>
+        <input type="checkbox" disabled={busy||(!picked&&(d.chart_modal_columns||[]).length>=12)} checked={picked} onChange={e=>{
+          const cur=d.chart_modal_columns||[];
+          patch({chart_modal_columns:e.target.checked?[...cur,c.name]:cur.filter(x=>x!==c.name)});
+        }}/>
+        <span>{c.label}</span>
+      </label>;
+    })}
+  </div>
+  <small className="hint">{(d.chart_modal_columns||[]).length?`เลือกแล้ว ${(d.chart_modal_columns||[]).length} คอลัมน์`:'ไม่เลือก = แสดง 5 คอลัมน์แรกของตารางโดยอัตโนมัติ'}</small>
+</div>}
 </details>
 <p className="hint">คำนวณจากทุกแถวที่มีสิทธิ์เห็นในตารางหรือ Slice สูงสุด 100,000 รายการ · กดกลุ่มหรือแท่งเพื่อดูรายการต้นทาง · รองรับดาวน์โหลดรูป SVG</p>
 </>}

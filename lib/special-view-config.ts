@@ -9,6 +9,8 @@ export const SPECIAL_COLUMN_KEYS=['map_location','map_image','map_lat','map_lng'
 export function validateSpecialDisplay(d:ViewDisplay,cols:Column[]){
   validateDashboardLayout(d);
   if(d.map_data_view!==undefined&&(typeof d.map_data_view!=='string'||d.map_data_view!==''&&!/^[a-z][a-z0-9_]{0,40}$/.test(d.map_data_view)))throw Error('กรุณาเลือก View สำหรับข้อมูลแผนที่');
+  if(d.chart_click_view!==undefined&&(typeof d.chart_click_view!=='string'||d.chart_click_view!==''&&!/^[a-z][a-z0-9_]{0,40}$/.test(d.chart_click_view)))throw Error('กรุณาเลือก View ปลายทางเมื่อคลิกกราฟให้ถูกต้อง');
+  if(d.chart_modal_columns!==undefined&&(!Array.isArray(d.chart_modal_columns)||d.chart_modal_columns.length>12||new Set(d.chart_modal_columns).size!==d.chart_modal_columns.length||d.chart_modal_columns.some(n=>typeof n!=='string'||!cols.some(c=>c.name===n))))throw Error('คอลัมน์ใน Modal ข้อมูลต้นทางของกราฟเลือกได้ไม่เกิน 12 คอลัมน์และห้ามซ้ำ');
   for(const key of SPECIAL_COLUMN_KEYS){const value=d[key];if(value!==undefined&&(typeof value!=='string'||value!==''&&value!=='id'&&!cols.some(c=>c.name===value)))throw Error('คอลัมน์ของแผนที่ กราฟ หรือปฏิทินไม่ถูกต้อง กรุณาเลือกจากตารางนี้');}
   for(const key of ['map_lat','map_lng'] as const)if(d[key]&&d[key]!=='id'&&!cols.some(c=>c.name===d[key]&&['number','decimal'].includes(c.type)))throw Error('พิกัดต้องเป็นคอลัมน์ตัวเลข');
   if(d.chart_value&&d.chart_value!=='id'&&!cols.some(c=>c.name===d.chart_value&&['number','decimal','price','percent','rating'].includes(c.type)))throw Error('ค่ากราฟต้องเป็นคอลัมน์ตัวเลข ราคา เปอร์เซ็นต์ หรือคะแนน');
@@ -25,6 +27,9 @@ export function validateSpecialDisplay(d:ViewDisplay,cols:Column[]){
     chart_curve:['smooth','linear','step'],
     chart_number_format:['standard','compact','currency','percent'],
     chart_legend:['bottom','scroll','right','top','none'],
+    chart_click_mode:['modal','view'],
+    chart_modal_layout:['list','table','cards','compact'],
+    chart_user_display:['avatar_nickname_name','avatar_nickname','avatar_name','avatar','nickname_name','nickname','name'],
     calendar_mode:['month','week','day','agenda'],
     dashboard_layout:['auto','stack','grid','tabs'],
   })){const v=(d as Record<string,unknown>)[key];if(v!==undefined&&!choices.includes(String(v)))throw Error('ตัวเลือกรูปแบบแผนที่ กราฟ ปฏิทิน หรือแดชบอร์ดไม่ถูกต้อง');}
@@ -116,6 +121,7 @@ export function validateSpecialView(kind:string,d:ViewDisplay,views:{name:string
   if(kind==='map'&&d.map_data_view){const target=views.find(v=>v.name===d.map_data_view),ownerTable=table||views.find(v=>v.name===name)?.table_name;if(!target||!['table','list'].includes(target.kind)||target.position==='inline'||target.name===name||ownerTable&&target.table_name!==ownerTable)throw Error('ข้อมูลแผนที่ต้องเลือก View ตารางหรือรายการจากตารางเดียวกัน');}
   if(kind==='map'&&!d.map_location&&(!d.map_lat||!d.map_lng||d.map_lat===d.map_lng))throw Error('แผนที่: เลือกคอลัมน์พิกัด (Lat, Long)');
   if(kind==='chart'&&(!d.chart_category||(d.chart_aggregate||'count')!=='count'&&!d.chart_value))throw Error('กราฟ: เลือกคอลัมน์แบ่งกลุ่ม และเลือกค่าตัวเลขเมื่อใช้การรวมยอด');
+  if(kind==='chart'&&d.chart_click_view){const target=views.find(v=>v.name===d.chart_click_view),ownerTable=table||views.find(v=>v.name===name)?.table_name;if(!target||!['table','list','kanban','gallery','timeline','pivot','map','calendar'].includes(target.kind)||target.position==='inline'||target.name===name||ownerTable&&target.table_name!==ownerTable)throw Error('View ปลายทางเมื่อคลิกกราฟต้องเป็น View ข้อมูลของตารางเดียวกัน');}
   if(kind==='calendar'&&!d.calendar_start)throw Error('ปฏิทิน: เลือกคอลัมน์วันเริ่ม');
   if(kind==='kanban'&&!d.kanban_column)throw Error('Kanban: กรุณาเลือกคอลัมน์ที่ใช้แบ่งสถานะ (เช่น สถานะ / ขั้นตอน)');
   if(kind==='timeline'&&!d.timeline_start)throw Error('Timeline: กรุณาเลือกคอลัมน์วันเริ่ม');

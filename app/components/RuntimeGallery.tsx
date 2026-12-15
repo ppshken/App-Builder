@@ -8,6 +8,9 @@ import { useAppSettings } from "./AppSettingsProvider";
 import AppLoading from "./AppLoading";
 import DecoratedValue from "./DecoratedValue";
 import Icon from "./Icon";
+import SeedFilterBanner from "./SeedFilterBanner";
+import type { DashboardAppliedFilter } from "./DashboardFilterBar";
+import { matchesDashboardFilters, readSeedDashboardFilters, readSeedDashboardSearch, readSeedDashboardSource } from "@/lib/dashboard-seed-filters";
 import useRealtimeRevision from "./useRealtimeRevision";
 import ViewNotice from "./ViewNotice";
 
@@ -18,6 +21,7 @@ type Props = {
   dataRevision?: number;
   realtimeActive?: boolean;
   dashboardSearch?: string;
+  dashboardFilters?: DashboardAppliedFilter[];
   initialValues?: Record<string, unknown>;
   onReturn?: (message?: string) => void;
   onOpenReference?: (table: string, id: number, kind?: "detail" | "form", source?: AppView) => void;
@@ -39,6 +43,7 @@ export default function RuntimeGallery({
   dataRevision = 0,
   realtimeActive = true,
   dashboardSearch,
+  dashboardFilters,
   initialValues,
   onReturn,
   onOpenReference,
@@ -54,7 +59,14 @@ export default function RuntimeGallery({
   const [rows, setRows] = useState<Record<string, any>[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [search, setSearch] = useState("");
+  const seededFiltersKey = JSON.stringify(readSeedDashboardFilters(initialValues));
+  const seededSearch = readSeedDashboardSearch(initialValues);
+  const seededSource = readSeedDashboardSource(initialValues);
+  const [seedFilters, setSeedFilters] = useState<DashboardAppliedFilter[]>(() => readSeedDashboardFilters(initialValues));
+  useEffect(() => { setSeedFilters(readSeedDashboardFilters(initialValues)); }, [seededFiltersKey]);
+  const effectiveFilters = dashboardFilters ?? (seedFilters.length ? seedFilters : undefined);
+  const [search, setSearch] = useState(() => (dashboardSearch === undefined ? seededSearch : ""));
+  useEffect(() => { if (dashboardSearch === undefined && seededSearch) setSearch(seededSearch); }, [seededSearch, dashboardSearch]);
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
 
   const d = useMemo(
@@ -148,11 +160,12 @@ export default function RuntimeGallery({
 
   const term = (dashboardSearch ?? search).trim().toLocaleLowerCase();
   const filteredRows = useMemo(() => {
-    if (!term) return rows;
-    return rows.filter((row) =>
+    let list = effectiveFilters?.length ? rows.filter((row) => matchesDashboardFilters(row, effectiveFilters)) : rows;
+    if (!term) return list;
+    return list.filter((row) =>
       Object.entries(row).some(([k, v]) => !k.startsWith("__") && v != null && String(v).toLocaleLowerCase().includes(term))
     );
-  }, [rows, term]);
+  }, [rows, term, effectiveFilters]);
 
   useEffect(() => {
     if (lightboxIdx === null) return;
@@ -202,6 +215,15 @@ export default function RuntimeGallery({
                   <input aria-label="ค้นหาข้อมูล" placeholder="ค้นหาข้อมูล…" value={search} onChange={(e) => setSearch(e.target.value)} />
                 </div>
               </div>
+            )}
+            {dashboardSearch === undefined && seedFilters.length > 0 && (
+              <SeedFilterBanner
+                filters={seedFilters}
+                source={seededSource}
+                columns={meta?.columns}
+                onRemove={(i) => setSeedFilters((prev) => prev.filter((_, idx) => idx !== i))}
+                onClearAll={() => setSeedFilters([])}
+              />
             )}
           </div>
           <div className="data-caption">
