@@ -45,6 +45,12 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
   const [groupColumn, setGroupColumn] = useState("");
   const [customTemplate, setCustomTemplate] = useState("");
   const [skipIfEmpty, setSkipIfEmpty] = useState(false);
+  const [showVirtualCols, setShowVirtualCols] = useState(false);
+  const [dynOp, setDynOp] = useState<"group" | "sum" | "avg" | "min" | "max" | "count">("group");
+  const [dynCol, setDynCol] = useState("");
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewData, setPreviewData] = useState<{ row_count: number; summary_text: string; would_skip: boolean } | null>(null);
+  const [previewErr, setPreviewErr] = useState("");
   const [format, setFormat] = useState<ReportFormat>("xlsx");
   const [channel, setChannel] = useState<NotifyChannel>("email");
   const [secretKey, setSecretKey] = useState("RESEND_API_KEY");
@@ -76,8 +82,16 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
   }, [load]);
 
   const currentTable = tables.find((t) => t.name === tableName);
-  const physCols = (currentTable?.columns || []).filter((c) => !c.is_virtual);
+  const allCols = currentTable?.columns || [];
+  const physCols = allCols.filter((c) => !c.is_virtual);
+  const virtualCols = allCols.filter((c) => c.is_virtual);
   const dateCols = physCols.filter((c) => ["date", "datetime"].includes(c.type));
+  const scopedCols = columns.length > 0 ? allCols.filter((c) => columns.includes(c.name)) : physCols;
+  const numCols = scopedCols.filter((c) => ["number", "decimal", "price", "percent", "rating"].includes(c.type));
+  const dynColOptions = ["sum", "avg", "min", "max"].includes(dynOp) ? numCols : scopedCols;
+  const allPhysSelected = physCols.length > 0 && physCols.every((c) => columns.includes(c.name));
+  const selectedPhysCount = physCols.filter((c) => columns.includes(c.name)).length;
+  const selectedVirtualCount = virtualCols.filter((c) => columns.includes(c.name)).length;
 
   function startCreate() {
     const first = tables[0];
@@ -92,6 +106,9 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
     setGroupColumn("");
     setCustomTemplate("");
     setSkipIfEmpty(false);
+    setShowVirtualCols(false);
+    setPreviewData(null);
+    setPreviewErr("");
     setFormat("xlsx");
     setChannel("email");
     setSecretKey("RESEND_API_KEY");
@@ -116,6 +133,11 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
     setGroupColumn(item.group_column || "");
     setCustomTemplate(item.custom_template || "");
     setSkipIfEmpty(Boolean(item.skip_if_empty));
+    const itemTable = tables.find((t) => t.name === item.table_name);
+    const hasSelectedVirtual = (itemTable?.columns || []).some((c) => c.is_virtual && item.columns.includes(c.name));
+    setShowVirtualCols(hasSelectedVirtual);
+    setPreviewData(null);
+    setPreviewErr("");
     setFormat(item.format);
     setChannel(item.channel);
     setSecretKey(item.secret_key);
@@ -168,6 +190,41 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
       setErr((e as Error).message);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function previewMessage() {
+    setPreviewBusy(true);
+    setPreviewErr("");
+    try {
+      const r = await fetch("/api/scheduled-reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op: "preview",
+          table_name: editing ? editing.table_name : tableName,
+          label: label.trim() || "ตัวอย่างรายงาน",
+          subject: subject.trim() || label.trim(),
+          columns,
+          date_column: dateRange === "all" ? "" : dateColumn,
+          date_range: dateRange,
+          group_column: groupColumn,
+          custom_template: customTemplate,
+          skip_if_empty: skipIfEmpty,
+        }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || "ทดสอบข้อความไม่สำเร็จ");
+      setPreviewData({
+        row_count: Number(d.row_count || 0),
+        summary_text: String(d.summary_text || ""),
+        would_skip: Boolean(d.would_skip),
+      });
+    } catch (e) {
+      setPreviewErr((e as Error).message);
+      setPreviewData(null);
+    } finally {
+      setPreviewBusy(false);
     }
   }
 
@@ -321,21 +378,99 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
             </div>
 
             <div className="field">
-              <label>คอลัมน์ในรายงาน (ไม่เลือก = รวมทุกคอลัมน์ข้อมูลจริง)</label>
-              <div className="fp-chip-grid">
-                {physCols.map((c) => {
-                  const checked = columns.includes(c.name);
-                  return (
-                    <label key={c.name} className={`fp-chip-check ${checked ? "is-checked" : ""}`}>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => setColumns(e.target.checked ? [...columns, c.name] : columns.filter((x) => x !== c.name))}
-                      />
-                      <span>{c.label}</span>
-                    </label>
-                  );
-                })}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
+                <label style={{ margin: 0 }}>คอลัมน์ในรายงาน (ไม่เลือก = รวมทุกคอลัมน์ข้อมูลจริง)</label>
+                {virtualCols.length > 0 && (
+                  <button
+                    type="button"
+                    className="fp-chip-check"
+                    style={{ cursor: "pointer" }}
+                    onClick={() => setShowVirtualCols((v) => !v)}
+                  >
+                    <span>
+                      {showVirtualCols
+                        ? `ซ่อนคอลัมน์คำนวณ (ƒ${selectedVirtualCount > 0 ? ` · เลือก ${selectedVirtualCount}` : ""})`
+                        : `+ เพิ่มคอลัมน์คำนวณ (ƒ ${virtualCols.length})`}
+                    </span>
+                  </button>
+                )}
+              </div>
+              <div className={showVirtualCols && virtualCols.length > 0 ? "fp-grid-2" : undefined}>
+                <div className="fp-col-listbox">
+                  <div className="fp-col-listbox-head">
+                    <span>
+                      คอลัมน์จริง ({selectedPhysCount}/{physCols.length})
+                    </span>
+                    <button
+                      type="button"
+                      className="fp-col-listbox-action"
+                      onClick={() => {
+                        const physNames = new Set(physCols.map((c) => c.name));
+                        if (allPhysSelected) {
+                          setColumns((prev) => prev.filter((n) => !physNames.has(n)));
+                        } else {
+                          setColumns((prev) => [...new Set([...prev, ...physCols.map((c) => c.name)])]);
+                        }
+                      }}
+                    >
+                      {allPhysSelected ? "ยกเลิกทั้งหมด" : "เลือกทั้งหมด"}
+                    </button>
+                  </div>
+                  <div className="fp-col-listbox-body">
+                    {physCols.map((c) => {
+                      const checked = columns.includes(c.name);
+                      return (
+                        <label key={c.name} className={`fp-col-list-item ${checked ? "is-checked" : ""}`}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => setColumns(e.target.checked ? [...columns, c.name] : columns.filter((x) => x !== c.name))}
+                          />
+                          <span className="fp-col-list-label">{c.label}</span>
+                          <small className="fp-col-list-meta">{c.name}</small>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {showVirtualCols && virtualCols.length > 0 && (
+                  <div className="fp-col-listbox">
+                    <div className="fp-col-listbox-head">
+                      <span>
+                        คอลัมน์คำนวณ ƒ ({selectedVirtualCount}/{virtualCols.length})
+                      </span>
+                      {selectedVirtualCount > 0 && (
+                        <button
+                          type="button"
+                          className="fp-col-listbox-action"
+                          onClick={() => {
+                            const vNames = new Set(virtualCols.map((c) => c.name));
+                            setColumns((prev) => prev.filter((n) => !vNames.has(n)));
+                          }}
+                        >
+                          ล้างที่เลือก
+                        </button>
+                      )}
+                    </div>
+                    <div className="fp-col-listbox-body">
+                      {virtualCols.map((c) => {
+                        const checked = columns.includes(c.name);
+                        return (
+                          <label key={c.name} className={`fp-col-list-item ${checked ? "is-checked" : ""}`}>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => setColumns(e.target.checked ? [...columns, c.name] : columns.filter((x) => x !== c.name))}
+                            />
+                            <span className="fp-col-list-label">{c.label} ƒ</span>
+                            <small className="fp-col-list-meta">{c.name}</small>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
             <div className="fp-grid-2" style={{ marginTop: 12 }}>
@@ -370,31 +505,28 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
               )}
             </div>
 
-            <div className="fp-grid-2" style={{ marginTop: 8 }}>
-              <div className="field">
-                <label>สรุปยอดแยกตามกลุ่ม (ไม่บังคับ)</label>
-                <select value={groupColumn} onChange={(e) => setGroupColumn(e.target.value)}>
-                  <option value="">ไม่แยกกลุ่ม</option>
-                  {physCols.map((c) => (
-                    <option key={c.name} value={c.name}>{c.label} ({c.name})</option>
-                  ))}
-                </select>
-                <small className="hint">เช่น ประเภทการตรวจ, สถานะ, หรือผู้ตรวจ (รองรับแสดงชื่อจากตาราง Ref และชื่อผู้ใช้)</small>
-              </div>
-              <div className="field" style={{ display: "flex", alignItems: "flex-end", paddingBottom: 6 }}>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
-                  <input
-                    type="checkbox"
-                    checked={skipIfEmpty}
-                    onChange={(e) => setSkipIfEmpty(e.target.checked)}
-                  />
-                  <span>ไม่ส่งข้อความหากไม่มีข้อมูล (0 รายการ)</span>
-                </label>
-              </div>
+            <div className="field" style={{ marginTop: 8 }}>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={skipIfEmpty}
+                  onChange={(e) => setSkipIfEmpty(e.target.checked)}
+                />
+                <span>ไม่ส่งข้อความหากไม่มีข้อมูล (0 รายการ)</span>
+              </label>
             </div>
 
             <div className="field" style={{ marginTop: 8 }}>
-              <label>ข้อความสรุปกำหนดเอง (ไม่บังคับ · เว้นว่างเพื่อใช้รูปแบบมาตรฐานอัตโนมัติ)</label>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
+                <label style={{ margin: 0 }}>ข้อความสรุปกำหนดเอง (ไม่บังคับ · เว้นว่างเพื่อใช้รูปแบบมาตรฐานอัตโนมัติ)</label>
+                <button
+                  type="button"
+                  disabled={previewBusy || !(editing ? editing.table_name : tableName)}
+                  onClick={() => void previewMessage()}
+                >
+                  {previewBusy ? "กำลังทดสอบ…" : "ทดสอบข้อความ (Preview)"}
+                </button>
+              </div>
               <div className="fp-chip-grid" style={{ marginBottom: 6 }}>
                 {[
                   ["{{label}}", "ชื่อรายงาน"],
@@ -402,7 +534,6 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
                   ["{{date}}", "วันที่"],
                   ["{{time}}", "เวลา"],
                   ["{{count}}", "จำนวนรายการ"],
-                  ["{{groups}}", "สรุปแยกตามกลุ่ม"],
                   ["{{totals}}", "ผลรวมตัวเลข"],
                   ["{{recent}}", "5 รายการล่าสุด"],
                 ].map(([token, desc]) => (
@@ -418,12 +549,97 @@ export default function ScheduledReportsManager({ tables }: { tables: TableInfo[
                   </button>
                 ))}
               </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", marginBottom: 8 }}>
+                <select
+                  aria-label="ชนิดตัวแปรระบุคอลัมน์"
+                  style={{ width: "auto", minWidth: 165 }}
+                  value={dynOp}
+                  onChange={(e) => {
+                    const nextOp = e.target.value as typeof dynOp;
+                    setDynOp(nextOp);
+                    const opts = ["sum", "avg", "min", "max"].includes(nextOp) ? numCols : scopedCols;
+                    if (!opts.some((c) => c.name === dynCol)) setDynCol(opts[0]?.name || "");
+                  }}
+                >
+                  <option value="group">แยกกลุ่ม ({"{{group:...}}"})</option>
+                  <option value="sum">ผลรวม ({"{{sum:...}}"})</option>
+                  <option value="avg">ค่าเฉลี่ย ({"{{avg:...}}"})</option>
+                  <option value="min">ค่าต่ำสุด ({"{{min:...}}"})</option>
+                  <option value="max">ค่าสูงสุด ({"{{max:...}}"})</option>
+                  <option value="count">นับแถวที่มีค่า ({"{{count:...}}"})</option>
+                </select>
+                <select
+                  aria-label="เลือกคอลัมน์ที่จะแทรก"
+                  style={{ width: "auto", minWidth: 185 }}
+                  value={dynColOptions.some((c) => c.name === dynCol) ? dynCol : (dynColOptions[0]?.name || "")}
+                  onChange={(e) => setDynCol(e.target.value)}
+                >
+                  {dynColOptions.length === 0 ? (
+                    <option value="">ไม่มีคอลัมน์ที่รองรับ</option>
+                  ) : (
+                    dynColOptions.map((c) => (
+                      <option key={c.name} value={c.name}>
+                        {c.label}{c.is_virtual ? " ƒ" : ""} ({c.name})
+                      </option>
+                    ))
+                  )}
+                </select>
+                <button
+                  type="button"
+                  disabled={dynColOptions.length === 0}
+                  onClick={() => {
+                    const targetCol = dynColOptions.some((c) => c.name === dynCol) ? dynCol : (dynColOptions[0]?.name || "");
+                    if (!targetCol) return;
+                    const token = `{{${dynOp}:${targetCol}}}`;
+                    setCustomTemplate((prev) => (prev ? prev + (prev.endsWith("\n") || prev.endsWith(" ") ? "" : " ") + token : token));
+                  }}
+                >
+                  + แทรกตัวแปรคอลัมน์
+                </button>
+              </div>
               <textarea
-                rows={4}
+                rows={5}
                 value={customTemplate}
                 onChange={(e) => setCustomTemplate(e.target.value)}
-                placeholder={"ตัวอย่าง:\nสรุป {{label}} ({{period}})\nทั้งหมด {{count}} รายการ\n\nแยกตามกลุ่ม:\n{{groups}}"}
+                placeholder={"ตัวอย่าง:\nสรุป {{label}} ({{period}})\nทั้งหมด {{count}} คัน\n\nแยกตามประเภท:\n{{group:inspection_type}}\n\nแยกตามสถานะ:\n{{group:status}}"}
               />
+              {previewErr && <p className="err" style={{ marginTop: 6 }}>{previewErr}</p>}
+              {previewData && (
+                <div
+                  style={{
+                    marginTop: 10,
+                    padding: "12px 14px",
+                    borderRadius: 10,
+                    border: "1px solid var(--line)",
+                    background: "var(--input)",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>
+                    <strong style={{ fontSize: 12.5 }}>
+                      ตัวอย่างข้อความจริง ({previewData.row_count.toLocaleString("th-TH")} รายการ)
+                      {previewData.would_skip && (
+                        <span style={{ color: "var(--warn, #d97706)", marginLeft: 8 }}>· จะข้ามการส่ง (0 รายการ)</span>
+                      )}
+                    </strong>
+                    <button type="button" style={{ minHeight: 24, height: 24, padding: "0 8px", fontSize: 11.5 }} onClick={() => setPreviewData(null)}>
+                      ปิดตัวอย่าง
+                    </button>
+                  </div>
+                  <pre
+                    style={{
+                      margin: 0,
+                      whiteSpace: "pre-wrap",
+                      wordBreak: "break-word",
+                      fontFamily: "inherit",
+                      fontSize: 13,
+                      lineHeight: 1.55,
+                      color: "var(--ink)",
+                    }}
+                  >
+                    {previewData.summary_text}
+                  </pre>
+                </div>
+              )}
             </div>
           </div>
 

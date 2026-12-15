@@ -6,6 +6,7 @@ import { Client } from "pg";
 import { AuthError } from "./auth-error";
 import { IDENT } from "./columns";
 import { systemDatabaseConfiguration } from "./database-config";
+import { evaluateExpression, references, type Value } from "./expression";
 import { parseNotifyTargets, resolveCentralSecret, sendChannelNotification } from "./notification-channels";
 import type { ReportDateRange, ReportFormat, ScheduleKind, ScheduledReportLog, ScheduledReportRecord } from "./scheduled-reports-types";
 import type { NotifyChannel } from "./workflow-config";
@@ -243,22 +244,23 @@ function computeReportDateRange(range: ReportDateRange, nowMs = Date.now()): { s
 export async function generateReportArtifact(client: Client, report: ScheduledReportRecord): Promise<ReportArtifact> {
   if (!IDENT.test(report.table_name)) throw new AuthError("ชื่อตารางรายงานไม่ถูกต้อง", 400);
   const colRes = await client.query(
-    `SELECT name, label, type, is_virtual, ref_table FROM _columns WHERE table_name = $1 ORDER BY pos, id`,
+    `SELECT name, label, type, is_virtual, virtual_expr, ref_table FROM _columns WHERE table_name = $1 ORDER BY pos, id`,
     [report.table_name]
   );
-  type PhysCol = { name: string; label: string; type: string; ref_table: string };
-  const physCols: PhysCol[] = colRes.rows
-    .filter((r) => Number(r.is_virtual) === 0)
-    .map((r) => ({
-      name: String(r.name),
-      label: String(r.label || r.name),
-      type: String(r.type || "text"),
-      ref_table: String(r.ref_table || ""),
-    }));
+  type ReportCol = { name: string; label: string; type: string; is_virtual: boolean; virtual_expr: string; ref_table: string };
+  const allCols: ReportCol[] = colRes.rows.map((r) => ({
+    name: String(r.name),
+    label: String(r.label || r.name),
+    type: String(r.type || "text"),
+    is_virtual: Number(r.is_virtual) === 1,
+    virtual_expr: String(r.virtual_expr || ""),
+    ref_table: String(r.ref_table || ""),
+  }));
+  const physCols = allCols.filter((c) => !c.is_virtual);
   if (!physCols.length) throw new AuthError(`ไม่พบคอลัมน์ในตาราง ${report.table_name}`, 404);
 
   const selectedCols = report.columns.length
-    ? report.columns.map((n) => physCols.find((c) => c.name === n)).filter((c): c is PhysCol => !!c)
+    ? report.columns.map((n) => allCols.find((c) => c.name === n)).filter((c): c is ReportCol => !!c)
     : physCols;
   const cols = selectedCols.length ? selectedCols : physCols;
 
@@ -266,10 +268,57 @@ export async function generateReportArtifact(client: Client, report: ScheduledRe
     report.date_column && report.date_range !== "all"
       ? physCols.find((c) => c.name === report.date_column && ["date", "datetime"].includes(c.type))
       : undefined;
-  const groupCol = report.group_column ? physCols.find((c) => c.name === report.group_column) : undefined;
+  const groupCol = report.group_column ? allCols.find((c) => c.name === report.group_column) : undefined;
 
-  const selectNames = [...new Set(["id", ...cols.map((c) => c.name), ...(groupCol ? [groupCol.name] : [])])];
-  const selectSql = selectNames.map((n) => `"${n}"`).join(", ");
+  // Detect any dynamic column tokens in custom_template: {{group:col}}, {{sum:col}}, {{avg:col}}, {{min:col}}, {{max:col}}, {{count:col}}
+  const dynColNames = new Set<string>();
+  if (report.custom_template.trim()) {
+    const tokenRe = /\{\{\s*(group|sum|avg|min|max|count)\s*:\s*([a-z][a-z0-9_]{0,60})\s*\}\}/gi;
+    let m: RegExpExecArray | null;
+    while ((m = tokenRe.exec(report.custom_template)) !== null) {
+      const colName = m[2];
+      if (allCols.some((c) => c.name === colName)) dynColNames.add(colName);
+    }
+  }
+
+  // Resolve virtual column dependency order and required physical columns
+  const neededVirtualOrder: ReportCol[] = [];
+  const neededPhysNames = new Set<string>(["id"]);
+  for (const c of cols) if (!c.is_virtual) neededPhysNames.add(c.name);
+  if (groupCol && !groupCol.is_virtual) neededPhysNames.add(groupCol.name);
+  for (const n of dynColNames) {
+    const found = allCols.find((c) => c.name === n);
+    if (found && !found.is_virtual) neededPhysNames.add(found.name);
+  }
+  const visitedV = new Set<string>();
+  const visitingV = new Set<string>();
+  const collectVirtual = (col: ReportCol) => {
+    if (!col.is_virtual || visitedV.has(col.name) || visitingV.has(col.name)) return;
+    visitingV.add(col.name);
+    if (col.virtual_expr.trim()) {
+      try {
+        for (const dep of references(col.virtual_expr)) {
+          const depCol = allCols.find((c) => c.name === dep);
+          if (!depCol) continue;
+          if (depCol.is_virtual) collectVirtual(depCol);
+          else neededPhysNames.add(depCol.name);
+        }
+      } catch {
+        /* ignore malformed formula during dep scan */
+      }
+    }
+    visitingV.delete(col.name);
+    visitedV.add(col.name);
+    neededVirtualOrder.push(col);
+  };
+  for (const c of cols) if (c.is_virtual) collectVirtual(c);
+  if (groupCol?.is_virtual) collectVirtual(groupCol);
+  for (const n of dynColNames) {
+    const found = allCols.find((c) => c.name === n);
+    if (found?.is_virtual) collectVirtual(found);
+  }
+
+  const selectSql = [...neededPhysNames].map((n) => `"${n}"`).join(", ");
 
   const dateWindow = dateCol ? computeReportDateRange(report.date_range) : null;
   let whereSql = "";
@@ -289,6 +338,25 @@ export async function generateReportArtifact(client: Client, report: ScheduledRe
     queryParams
   );
   const rows = dataRes.rows as Record<string, unknown>[];
+
+  // Evaluate requested virtual columns on fetched rows
+  if (neededVirtualOrder.length > 0 && rows.length > 0) {
+    const evalNow = new Date();
+    for (const r of rows) {
+      for (const vc of neededVirtualOrder) {
+        if (!vc.virtual_expr.trim()) {
+          r[vc.name] = null;
+          continue;
+        }
+        try {
+          r[vc.name] = evaluateExpression(vc.virtual_expr, r as Record<string, Value>, { now: evalNow });
+        } catch {
+          r[vc.name] = null;
+        }
+      }
+    }
+  }
+
   const rowCount = rows.length;
 
   const thNow = new Date(Date.now() + 7 * 3600_000);
@@ -297,24 +365,30 @@ export async function generateReportArtifact(client: Client, report: ScheduledRe
   const timeStamp = `${formatDateTh(dateStamp)} ${timeOnly}`;
   const periodLabel = dateWindow ? dateWindow.label : "ข้อมูลทั้งหมด";
 
-  // Resolve labels for group_column (Ref or User)
-  const groupCounts: { label: string; count: number }[] = [];
-  if (groupCol && rows.length > 0) {
+  // Helper to resolve labels & count groups for any column (Ref or User supported)
+  let userLabelMapCache: Map<string, string> | null = null;
+  const groupCountsCache = new Map<string, { label: string; count: number }[]>();
+  const buildGroupCounts = async (col: ReportCol): Promise<{ label: string; count: number }[]> => {
+    if (groupCountsCache.has(col.name)) return groupCountsCache.get(col.name)!;
+    if (!rows.length) {
+      groupCountsCache.set(col.name, []);
+      return [];
+    }
     const labelMap = new Map<string, string>();
-    if (groupCol.type === "ref" && groupCol.ref_table && IDENT.test(groupCol.ref_table)) {
+    if (col.type === "ref" && col.ref_table && IDENT.test(col.ref_table)) {
       try {
         const refCols = (
           await client.query(
             `SELECT name, is_label, is_virtual FROM _columns WHERE table_name = $1 ORDER BY is_label DESC, pos ASC, id ASC`,
-            [groupCol.ref_table]
+            [col.ref_table]
           )
         ).rows;
         const lblCol = refCols.find((c) => Number(c.is_virtual) === 0)?.name;
         if (lblCol && IDENT.test(String(lblCol))) {
-          const refIds = [...new Set(rows.map((r) => r[groupCol.name]).filter((v) => v != null && v !== "").map(String))];
+          const refIds = [...new Set(rows.map((r) => r[col.name]).filter((v) => v != null && v !== "").map(String))];
           if (refIds.length) {
             const refRes = await client.query(
-              `SELECT id::text AS k, "${String(lblCol)}"::text AS v FROM "t_${groupCol.ref_table}" WHERE id::text = ANY($1::text[])`,
+              `SELECT id::text AS k, "${String(lblCol)}"::text AS v FROM "t_${col.ref_table}" WHERE id::text = ANY($1::text[])`,
               [refIds]
             );
             for (const rr of refRes.rows) labelMap.set(String(rr.k), String(rr.v ?? rr.k));
@@ -323,18 +397,22 @@ export async function generateReportArtifact(client: Client, report: ScheduledRe
       } catch {
         /* fallback to raw value */
       }
-    } else if (groupCol.type === "user") {
-      try {
-        const uRes = await client.query(`SELECT id::text AS k, COALESCE(NULLIF(nickname,''), name) AS v FROM _users`);
-        for (const ur of uRes.rows) labelMap.set(String(ur.k), String(ur.v || ur.k));
-      } catch {
-        /* fallback to raw value */
+    } else if (col.type === "user") {
+      if (!userLabelMapCache) {
+        userLabelMapCache = new Map<string, string>();
+        try {
+          const uRes = await client.query(`SELECT id::text AS k, COALESCE(NULLIF(nickname,''), name) AS v FROM _users`);
+          for (const ur of uRes.rows) userLabelMapCache.set(String(ur.k), String(ur.v || ur.k));
+        } catch {
+          /* fallback to raw value */
+        }
       }
+      for (const [k, v] of userLabelMapCache) labelMap.set(k, v);
     }
 
     const counts = new Map<string, number>();
     for (const r of rows) {
-      const raw = r[groupCol.name];
+      const raw = r[col.name];
       const key = raw == null || raw === "" ? "ไม่ระบุ" : labelMap.get(String(raw)) || String(raw);
       counts.set(key, (counts.get(key) || 0) + 1);
     }
@@ -344,7 +422,53 @@ export async function generateReportArtifact(client: Client, report: ScheduledRe
       const rest = sorted.slice(15).reduce((s, [, c]) => s + c, 0);
       head.push({ label: "อื่นๆ", count: rest });
     }
-    groupCounts.push(...head);
+    groupCountsCache.set(col.name, head);
+    return head;
+  };
+
+  const computeColMetric = (colName: string, op: "sum" | "avg" | "min" | "max" | "count"): string => {
+    if (op === "count") {
+      let c = 0;
+      for (const r of rows) {
+        const v = r[colName];
+        if (v !== null && v !== undefined && String(v).trim() !== "") c++;
+      }
+      return c.toLocaleString("th-TH");
+    }
+    const nums: number[] = [];
+    for (const r of rows) {
+      const v = r[colName];
+      if (v === null || v === undefined || v === "") continue;
+      const n = Number(v);
+      if (Number.isFinite(n)) nums.push(n);
+    }
+    if (!nums.length) return "0";
+    let val = 0;
+    if (op === "sum") val = nums.reduce((a, b) => a + b, 0);
+    else if (op === "avg") val = nums.reduce((a, b) => a + b, 0) / nums.length;
+    else if (op === "min") val = Math.min(...nums);
+    else if (op === "max") val = Math.max(...nums);
+    return (Math.round(val * 100) / 100).toLocaleString("th-TH");
+  };
+
+  const groupCounts = groupCol ? await buildGroupCounts(groupCol) : [];
+
+  // Pre-compute any dynamic {{group:col}} blocks referenced in custom_template
+  const dynGroupBlocks = new Map<string, string>();
+  if (report.custom_template.trim()) {
+    const grpRe = /\{\{\s*group\s*:\s*([a-z][a-z0-9_]{0,60})\s*\}\}/gi;
+    let gm: RegExpExecArray | null;
+    while ((gm = grpRe.exec(report.custom_template)) !== null) {
+      const colName = gm[1];
+      if (dynGroupBlocks.has(colName)) continue;
+      const targetCol = allCols.find((c) => c.name === colName);
+      if (!targetCol) continue;
+      const list = await buildGroupCounts(targetCol);
+      dynGroupBlocks.set(
+        colName,
+        list.length ? list.map((g) => `• ${g.label}: ${g.count.toLocaleString("th-TH")} รายการ`).join("\n") : "—"
+      );
+    }
   }
 
   // Compute numeric column sums for summary
@@ -400,6 +524,11 @@ export async function generateReportArtifact(client: Client, report: ScheduledRe
         .replace(/\{\{\s*groups\s*\}\}/gi, groupsBlock || "—")
         .replace(/\{\{\s*totals\s*\}\}/gi, totalsBlock || "—")
         .replace(/\{\{\s*recent\s*\}\}/gi, recentBlock || "—")
+        .replace(/\{\{\s*group\s*:\s*([a-z][a-z0-9_]{0,60})\s*\}\}/gi, (_, colName: string) => dynGroupBlocks.get(colName) ?? "—")
+        .replace(/\{\{\s*(sum|avg|min|max|count)\s*:\s*([a-z][a-z0-9_]{0,60})\s*\}\}/gi, (_, op: string, colName: string) => {
+          if (!allCols.some((c) => c.name === colName)) return "—";
+          return computeColMetric(colName, op.toLowerCase() as "sum" | "avg" | "min" | "max" | "count");
+        })
         .trim()
     : defaultSummaryText;
 

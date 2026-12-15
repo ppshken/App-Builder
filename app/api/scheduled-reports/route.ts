@@ -101,6 +101,64 @@ export async function POST(request: Request) {
       return authJsonResponse(request, result, token, 200);
     }
 
+    if (body.op === "preview") {
+      const tableName = typeof body.table_name === "string" ? body.table_name.trim() : "";
+      if (!IDENT.test(tableName)) throw new AuthError("กรุณาเลือกตารางข้อมูล", 400);
+      const columns = Array.isArray(body.columns)
+        ? [...new Set(body.columns.filter((c): c is string => typeof c === "string" && IDENT.test(c)))]
+        : [];
+      const dateColumn = typeof body.date_column === "string" && IDENT.test(body.date_column.trim()) ? body.date_column.trim() : "";
+      const dateRange = (["all", "today", "yesterday", "this_week", "last_7_days", "this_month", "last_month"].includes(String(body.date_range))
+        ? String(body.date_range)
+        : "all") as ReportDateRange;
+      const groupColumn = typeof body.group_column === "string" && IDENT.test(body.group_column.trim()) ? body.group_column.trim() : "";
+      const customTemplate = typeof body.custom_template === "string" ? body.custom_template.slice(0, 3000) : "";
+      const label = typeof body.label === "string" && body.label.trim() ? body.label.trim().slice(0, 140) : "ตัวอย่างรายงาน";
+      const subject = typeof body.subject === "string" ? body.subject.trim().slice(0, 200) : label;
+      const artifact = await withScheduledReportsPg(async (client) => {
+        await ensureScheduledReportTables(client);
+        return generateReportArtifact(client, {
+          id: "preview",
+          app_id: application.id,
+          label,
+          table_name: tableName,
+          slice_name: "",
+          columns,
+          date_column: dateColumn,
+          date_range: dateRange,
+          group_column: groupColumn,
+          custom_template: customTemplate,
+          skip_if_empty: body.skip_if_empty === true,
+          format: "summary",
+          channel: "line",
+          secret_key: "",
+          targets: "",
+          subject,
+          schedule_kind: "daily",
+          schedule_time: "08:00",
+          schedule_day: 1,
+          enabled: true,
+          last_run_at: null,
+          next_run_at: 0,
+          last_status: "",
+          last_error: "",
+          created_by: user.id,
+          created_at: Date.now(),
+        });
+      });
+      return authJsonResponse(
+        request,
+        {
+          ok: true,
+          row_count: artifact.rowCount,
+          summary_text: artifact.summaryText,
+          would_skip: body.skip_if_empty === true && artifact.rowCount === 0,
+        },
+        token,
+        200
+      );
+    }
+
     const label = typeof body.label === "string" ? body.label.trim().slice(0, 140) : "";
     if (!label) throw new AuthError("กรุณากรอกชื่อรายงาน", 400);
     const tableName = typeof body.table_name === "string" ? body.table_name.trim() : "";

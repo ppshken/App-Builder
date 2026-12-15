@@ -614,3 +614,93 @@
     padding: 18px 16px;
   }
 }
+
+
+/* Vertical scrollable column checklist box for Scheduled Reports */
+.fp-col-listbox {
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 10px;
+  background: var(--panel, #ffffff);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.fp-col-listbox-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  background: var(--input, #f8fafc);
+  border-bottom: 1px solid var(--line, #e2e8f0);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mute, #64748b);
+}
+.fp-col-listbox-action {
+  min-height: 24px;
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: 6px;
+  border: 1px solid var(--line, #e2e8f0);
+  background: var(--panel, #ffffff);
+  color: var(--accent, #2563eb);
+  cursor: pointer;
+}
+.fp-col-listbox-action:hover {
+  border-color: var(--accent, #2563eb);
+  background: var(--accent-soft, #eff6ff);
+}
+.fp-col-listbox-body {
+  max-height: 210px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+.fp-col-list-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--line, #e2e8f0);
+  font-size: 13px;
+  color: var(--ink, #0f172a);
+  cursor: pointer;
+  user-select: none;
+  margin: 0;
+}
+.fp-col-list-item:last-child {
+  border-bottom: 0;
+}
+.fp-col-list-item:hover {
+  background: var(--input, #f8fafc);
+}
+.fp-col-list-item.is-checked {
+  background: var(--accent-soft, #eff6ff);
+}
+.fp-col-list-item input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent, #2563eb);
+}
+.fp-col-list-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.fp-col-list-item.is-checked .fp-col-list-label {
+  color: var(--accent, #2563eb);
+  font-weight: 600;
+}
+.fp-col-list-meta {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--mute, #94a3b8);
+}
